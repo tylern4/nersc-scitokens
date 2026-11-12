@@ -120,7 +120,7 @@ def exchange_code(issuer, code, verifier, *, client_id=None, opener=None):
 
 def write_private_token(path, token):
     path = path.expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink():
         raise CliError(f"Refusing to replace a symbolic-link token path: {path}")
     descriptor, temporary_name = tempfile.mkstemp(

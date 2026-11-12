@@ -336,6 +336,7 @@ class TokenTests(unittest.TestCase):
             resolved = Path(self.temporary.name) / ".xrootd" / "nersc" / "token"
             self.assertEqual(resolved.read_text().strip(), "synthetic-home-token")
             self.assertEqual(stat.S_IMODE(resolved.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(resolved.parent.stat().st_mode), 0o700)
 
     def test_expired_saved_jwt_gets_renewal_instruction(self):
         from scitokens_cli.config import CliError

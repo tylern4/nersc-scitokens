@@ -19,15 +19,6 @@ To update to the latest commit:
 uv tool install --force git+https://github.com/tylern4/nersc-scitokens.git
 ```
 
-## Prepare a token directory
-
-No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Create a private directory for the issued token:
-
-```sh
-mkdir -p ~/.xrootd/nersc
-chmod 700 ~/.xrootd/nersc
-```
-
 ## Issue and verify a token
 
 Run the interactive NERSC/Globus login:
@@ -36,7 +27,7 @@ Run the interactive NERSC/Globus login:
 nersc-scitokens token issue
 ```
 
-The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
+The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. It creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
 
 Check the token again while it remains valid:
 
