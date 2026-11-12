@@ -22,7 +22,7 @@ import jwt
 from .config import (
     CliError,
     DEFAULT_AUDIENCE,
-    client_credentials,
+    DEFAULT_CLIENT_ID,
     build_opener,
     read_json,
     read_token,
@@ -46,7 +46,6 @@ class IssuedToken:
 class VerificationResult:
     claims: dict
     expected_audience: str
-    introspected: bool
 
     @property
     def expires(self):
@@ -74,10 +73,11 @@ class Callback(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def exchange_code(issuer, code, verifier, *, client_id=None, client_secret=None, opener=None):
-    _, authorization = client_credentials(client_id, client_secret)
+def exchange_code(issuer, code, verifier, *, client_id=None, opener=None):
+    resolved_id = client_id or DEFAULT_CLIENT_ID
     body = urllib.parse.urlencode({
         "grant_type": "authorization_code",
+        "client_id": resolved_id,
         "code": code,
         "redirect_uri": REDIRECT_URI,
         "code_verifier": verifier,
@@ -86,7 +86,6 @@ def exchange_code(issuer, code, verifier, *, client_id=None, client_secret=None,
         issuer + "/token",
         data=body,
         headers={
-            "Authorization": authorization,
             "Content-Type": "application/x-www-form-urlencoded",
             "Accept": "application/json",
         },
@@ -143,7 +142,6 @@ def issue_token(
     ca_file=None,
     expected_audience=None,
     client_id=None,
-    client_secret=None,
     no_browser=False,
     show_url=print,
     open_browser=webbrowser.open,
@@ -151,7 +149,7 @@ def issue_token(
     opener=None,
 ):
     issuer = validate_issuer(issuer)
-    resolved_id, _ = client_credentials(client_id, client_secret)
+    resolved_id = client_id or DEFAULT_CLIENT_ID
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -197,7 +195,6 @@ def issue_token(
         response["code"][0],
         verifier,
         client_id=resolved_id,
-        client_secret=client_secret,
         opener=network,
     )
     verified = verify_jwt(
@@ -213,37 +210,6 @@ def issue_token(
         for key in ("iss", "sub", "nersc_username", "aud", "scope", "exp")
     }
     return IssuedToken(claims=printable, output=output)
-
-
-def introspect(issuer, token, *, opener, client_id=None, client_secret=None):
-    _, authorization = client_credentials(client_id, client_secret)
-    body = urllib.parse.urlencode({
-        "token": token,
-        "token_type_hint": "access_token",
-    }).encode()
-    request = urllib.request.Request(
-        issuer + "/introspect",
-        data=body,
-        headers={
-            "Accept": "application/json",
-            "Authorization": authorization,
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-        method="POST",
-    )
-    try:
-        with opener.open(request, timeout=30) as response:
-            result = read_json(response)
-    except urllib.error.HTTPError as error:
-        error.close()
-        raise CliError(f"Introspection failed with HTTP {error.code}") from None
-    except (json.JSONDecodeError, UnicodeError) as error:
-        raise CliError("Introspection returned malformed JSON") from error
-    if not isinstance(result, dict) or not isinstance(result.get("active"), bool):
-        raise CliError("Introspection returned an invalid response")
-    if not result["active"]:
-        raise CliError("The issuer reports that this token is inactive")
-    # RFC 7662 permits additional metadata. Do not print any of it.
 
 
 def get_jwks(issuer, opener):
@@ -306,7 +272,6 @@ def verify_jwt(issuer, token, *, expected_audience, opener):
     return VerificationResult(
         claims=printable,
         expected_audience=expected_audience,
-        introspected=False,
     )
 
 
@@ -315,29 +280,13 @@ def verify_token(
     token_file,
     *,
     ca_file=None,
-    local_only=False,
     expected_audience=None,
-    client_id=None,
-    client_secret=None,
     opener=None,
 ):
     issuer = validate_issuer(issuer)
     token = read_token(Path(token_file))
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
     opener = opener or build_opener(ca_file)
-    if not local_only:
-        introspect(
-            issuer,
-            token,
-            opener=opener,
-            client_id=client_id,
-            client_secret=client_secret,
-        )
-    result = verify_jwt(
+    return verify_jwt(
         issuer, token, expected_audience=expected_audience, opener=opener
-    )
-    return VerificationResult(
-        claims=result.claims,
-        expected_audience=result.expected_audience,
-        introspected=not local_only,
     )

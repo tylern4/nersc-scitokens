@@ -1,5 +1,6 @@
 import base64
 from email.message import Message
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -10,11 +11,9 @@ from unittest.mock import Mock, patch
 import urllib.error
 import urllib.parse
 
-from scitokens_cli.diagnostics import diagnose_auth
 from scitokens_cli.tokens import (
     VerificationResult,
     exchange_code,
-    introspect,
     issue_token,
     verify_token,
     write_private_token,
@@ -73,24 +72,27 @@ class TokenTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_introspection_posts_credentials_and_accepts_only_active(self):
+    def test_public_exchange_uses_pkce_without_client_authentication(self):
         opener = QueueOpener(json_response({
-            "active": True, "scope": "read:/synthetic", "exp": 123
+            "access_token": "synthetic-token", "token_type": "Bearer",
         }))
-        introspect(
+        result = exchange_code(
             "https://issuer.invalid/scitokens-server",
-            "synthetic-token",
+            "synthetic-code",
+            "synthetic-verifier",
+            client_id="synthetic-public-client",
             opener=opener,
-            client_id="synthetic-client",
-            client_secret="synthetic-secret",
         )
+        self.assertEqual(result, "synthetic-token")
         request, timeout = opener.requests[0]
         self.assertEqual(timeout, 30)
-        self.assertEqual(request.full_url, "https://issuer.invalid/scitokens-server/introspect")
-        self.assertTrue(request.get_header("Authorization").startswith("Basic "))
+        self.assertIsNone(request.get_header("Authorization"))
         form = urllib.parse.parse_qs(request.data.decode())
-        self.assertEqual(form["token"], ["synthetic-token"])
-        self.assertNotIn("synthetic-secret", request.data.decode())
+        self.assertEqual(form["client_id"], ["synthetic-public-client"])
+        self.assertEqual(form["code"], ["synthetic-code"])
+        self.assertEqual(form["code_verifier"], ["synthetic-verifier"])
+        self.assertNotIn("code_challenge_method", form)
+        self.assertNotIn("client_secret", form)
 
     def test_exchange_discards_server_error_description(self):
         headers = Message()
@@ -106,7 +108,7 @@ class TokenTests(unittest.TestCase):
         with self.assertRaises(CliError) as caught:
             exchange_code(
                 "https://issuer.invalid", "synthetic-code", "synthetic-verifier",
-                client_id="synthetic-client", client_secret="synthetic-secret",
+                client_id="synthetic-client",
                 opener=QueueOpener(error),
             )
         message = str(caught.exception)
@@ -132,9 +134,8 @@ class TokenTests(unittest.TestCase):
         ):
             result = verify_token(
                 "https://issuer.invalid", self.token_file,
-                local_only=True, opener=opener,
+                opener=opener,
             )
-        self.assertFalse(result.introspected)
         self.assertEqual(result.claims["sub"], "synthetic-user")
         self.assertEqual(result.claims["nersc_username"], "synthetic-login")
         self.assertEqual(result.expires.year, 2033)
@@ -187,7 +188,7 @@ class TokenTests(unittest.TestCase):
                 ):
                     verify_token(
                         "https://issuer.invalid", self.token_file,
-                        local_only=True, opener=opener,
+                        opener=opener,
                     )
 
     def test_interactive_issue_validates_state_and_writes_mode_0600(self):
@@ -219,7 +220,6 @@ class TokenTests(unittest.TestCase):
         verified = VerificationResult(
             claims={**claims, "iat": 100},
             expected_audience="https://dtn14.nersc.gov",
-            introspected=False,
         )
         with (
             patch("scitokens_cli.tokens.exchange_code", return_value=token) as exchange,
@@ -229,7 +229,6 @@ class TokenTests(unittest.TestCase):
                 issuer,
                 self.token_file,
                 client_id="synthetic-client",
-                client_secret="synthetic-secret",
                 show_url=lambda url: shown.update(url=url),
                 open_browser=browser,
                 server_factory=FakeOAuthServer,
@@ -239,28 +238,23 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.token_file.stat().st_mode), 0o600)
         self.assertNotIn("synthetic-secret", shown["url"])
         exchange.assert_called_once()
+        verifier = exchange.call_args.args[2]
+        expected_challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).rstrip(b"=").decode()
+        authorization_query = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(shown["url"]).query
+        )
+        self.assertEqual(authorization_query["client_id"], ["synthetic-client"])
+        self.assertEqual(
+            authorization_query["redirect_uri"], ["http://127.0.0.1:8765/callback"]
+        )
+        self.assertEqual(authorization_query["code_challenge_method"], ["S256"])
+        self.assertEqual(authorization_query["code_challenge"], [expected_challenge])
+        self.assertEqual(exchange.call_args.kwargs["client_id"], "synthetic-client")
         self.assertEqual(exchange.call_args.args[1], "synthetic-code")
         self.assertEqual(verify.call_args.args[:2], (issuer, token))
         browser.assert_called_once_with(shown["url"])
-
-    def test_authentication_diagnostic_parses_only_safe_oauth_fields(self):
-        headers = Message()
-        headers["Content-Type"] = "application/json"
-        error = urllib.error.HTTPError(
-            "https://issuer.invalid/token", 400, "Bad Request", headers,
-            io.BytesIO(json.dumps({
-                "error": "invalid_grant", "error_description": "grant expired"
-            }).encode()),
-        )
-        opener = QueueOpener(error)
-        result = diagnose_auth(
-            "https://issuer.invalid", opener=opener,
-            client_id="synthetic-client", client_secret="synthetic-secret",
-        )
-        self.assertEqual(result.status, 400)
-        self.assertEqual(result.error, "invalid_grant")
-        self.assertFalse(hasattr(result, "description"))
-        self.assertTrue(error.closed)
 
     def test_malformed_authorization_error_is_not_echoed(self):
         shown = {}
@@ -284,7 +278,7 @@ class TokenTests(unittest.TestCase):
         with self.assertRaises(CliError) as caught:
             issue_token(
                 "https://issuer.invalid", self.token_file,
-                client_id="synthetic-client", client_secret="synthetic-secret",
+                client_id="synthetic-client",
                 no_browser=True, show_url=lambda url: shown.update(url=url),
                 server_factory=FakeOAuthServer,
             )
@@ -323,7 +317,7 @@ class TokenTests(unittest.TestCase):
         ):
             issue_token(
                 issuer, self.token_file,
-                client_id="synthetic-client", client_secret="synthetic-secret",
+                client_id="synthetic-client",
                 no_browser=True, show_url=lambda url: shown.update(url=url),
                 server_factory=FakeOAuthServer,
             )

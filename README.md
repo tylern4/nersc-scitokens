@@ -19,18 +19,14 @@ To update to the latest commit:
 uv tool install --force git+https://github.com/tylern4/nersc-scitokens.git
 ```
 
-## Configure client credentials
+## Prepare a token directory
 
-Token issuance requires the OAuth test-client ID and secret supplied by your SciTokens administrator. Set them without storing them in this repository:
+No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Create a private directory for the issued token:
 
 ```sh
-export TEST_CLIENT_ID=scitokens-test-client
-export TEST_CLIENT_SECRET='REPLACE_WITH_THE_PROVIDED_CLIENT_SECRET'
 mkdir -p .secrets
 chmod 700 .secrets
 ```
-
-`TEST_CLIENT_ID` defaults to `scitokens-test-client` and can be omitted when using that client. The client secret has no default.
 
 ## Issue and verify a token
 
@@ -40,16 +36,15 @@ Run the interactive NERSC/Globus login:
 scitokens-cli token issue
 ```
 
-The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login.
+The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token.
 
 Check the token again while it remains valid:
 
 ```sh
 scitokens-cli token verify
-scitokens-cli token verify --local-only
 ```
 
-The first command checks issuer introspection and the signed JWT. The second skips introspection but still verifies the signature, issuer, audience, expiry, storage scopes, and NERSC username.
+This verifies the signed JWT locally using the issuer's public JWKS. It checks the signature, issuer, audience, expiry, storage scopes, and NERSC username. It does not call an introspection endpoint, so it cannot detect out-of-band revocation before the token expires.
 
 Use `--token-file PATH` or `TOKEN_FILE` to store the token somewhere else. Use `--issuer URL` or `ISSUER` to select a different NERSC issuer, such as `https://scitokens-dev.nersc.gov/scitokens-server`.
 
@@ -92,8 +87,7 @@ Native mode uses `roots://dtn14.nersc.gov` by default. Add `--keep` to retain th
 
 ```text
 scitokens-cli token issue
-scitokens-cli token verify [--local-only]
-scitokens-cli diagnose auth
+scitokens-cli token verify
 scitokens-cli xrootd http URL
 scitokens-cli xrootd throughput URL [--size-gib N]
 scitokens-cli xrootd native PATH [--keep]

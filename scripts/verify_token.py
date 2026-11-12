@@ -18,20 +18,16 @@ def main():
         os.getenv("TOKEN_FILE", ".secrets/token")
     ))
     parser.add_argument("--ca-file", default=os.getenv("ISSUER_CA_FILE"))
-    parser.add_argument("--local-only", action="store_true")
     args = parser.parse_args()
     try:
         result = verify_token(
             args.issuer,
             args.token_file,
             ca_file=args.ca_file,
-            local_only=args.local_only,
         )
     except (CliError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    if result.introspected:
-        print("Issuer introspection: PASS (token is active)")
     print("JWT signature and registered claims: PASS")
     print(json.dumps(result.claims, indent=2))
     print(f"Expires (UTC): {result.expires.isoformat()}")

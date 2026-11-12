@@ -1,7 +1,7 @@
 import io
 from pathlib import Path
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from rich.console import Console
 
@@ -36,40 +36,26 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("synthetic-secret", self.stream.getvalue())
         self.assertIn("Token issued", self.stream.getvalue())
 
-    def test_verify_uses_direct_function_and_local_only(self):
+    def test_verify_uses_direct_function_for_local_jwt_verification(self):
         verified = VerificationResult(
             claims={
                 "iss": "https://issuer.invalid", "sub": "synthetic-user",
                 "scope": "read:/synthetic", "exp": 123,
             },
             expected_audience="https://dtn14.nersc.gov",
-            introspected=False,
         )
         with patch("scitokens_cli.cli.verify_token", return_value=verified) as verify:
             status = main([
-                "token", "verify", "--local-only", "--token-file", "synthetic-token",
+                "token", "verify", "--token-file", "synthetic-token",
                 "--issuer", "https://issuer.invalid", "--ca-file", "synthetic-ca.pem",
             ], console=self.console)
         self.assertEqual(status, 0)
         verify.assert_called_once_with(
             "https://issuer.invalid", Path("synthetic-token"),
-            ca_file="synthetic-ca.pem", local_only=True,
+            ca_file="synthetic-ca.pem",
         )
         output = self.stream.getvalue()
         self.assertIn("JWT signature and registered claims", output)
-        self.assertNotIn("Issuer introspection", output)
-
-    def test_diagnose_auth_uses_direct_function(self):
-        with patch("scitokens_cli.cli.diagnose_auth") as diagnose:
-            diagnose.return_value = Mock(status=400, error="invalid_grant", description=None)
-            status = main([
-                "diagnose", "auth", "--issuer", "https://issuer.invalid",
-                "--ca-file", "synthetic-ca.pem",
-            ], console=self.console)
-        self.assertEqual(status, 0)
-        diagnose.assert_called_once_with(
-            "https://issuer.invalid", ca_file="synthetic-ca.pem"
-        )
 
     def test_http_requires_explicit_destination_and_calls_python_transfer(self):
         url = "https://dtn14.nersc.gov/global/cfs/cdirs/das/scitokens-test"

@@ -13,7 +13,6 @@ from rich.text import Text
 
 from . import __version__
 from .config import DEFAULT_ISSUER, DEFAULT_TOKEN_FILE, CliError
-from .diagnostics import diagnose_auth
 from .tokens import issue_token, verify_token
 from .transfers import test_http_throughput, test_http_transfer, test_native_transfer
 
@@ -58,7 +57,7 @@ def handle_errors(function):
     return wrapped
 
 
-@click.group(help="Issue and verify tokens, diagnose the issuer, and test XRootD transfers.")
+@click.group(help="Issue and verify public-client tokens and test XRootD transfers.")
 @click.version_option(version=__version__)
 @click.pass_context
 def cli(context):
@@ -105,21 +104,12 @@ def issue(console, issuer, ca_file, token_file, no_browser):
 @token.command()
 @issuer_options
 @token_file_option
-@click.option(
-    "--local-only",
-    is_flag=True,
-    help="Skip introspection; JWKS retrieval and JWT verification still use the issuer.",
-)
 @click.pass_obj
 @handle_errors
-def verify(console, issuer, ca_file, token_file, local_only):
-    """Check issuer status and the signed JWT."""
-    result = verify_token(
-        issuer, token_file, ca_file=ca_file, local_only=local_only
-    )
+def verify(console, issuer, ca_file, token_file):
+    """Verify the signed JWT using the issuer's public JWKS."""
+    result = verify_token(issuer, token_file, ca_file=ca_file)
     checks = ["JWT signature and registered claims"]
-    if result.introspected:
-        checks.insert(0, "Issuer introspection")
     console.print(Panel(
         "\n".join(f"PASS: {check}" for check in checks),
         title="Token verification",
@@ -128,25 +118,6 @@ def verify(console, issuer, ca_file, token_file, local_only):
     print_claims(console, result.claims)
     console.print(f"Expires (UTC): {result.expires.isoformat()}")
     console.print(f"Expected audience: {result.expected_audience}")
-
-
-@cli.group()
-def diagnose():
-    """Run issuer diagnostics."""
-
-
-@diagnose.command()
-@issuer_options
-@click.pass_obj
-@handle_errors
-def auth(console, issuer, ca_file):
-    """Check client authentication using a deliberately invalid OAuth grant."""
-    result = diagnose_auth(issuer, ca_file=ca_file)
-    details = (
-        f"Loopback client-auth probe: HTTP {result.status}, error={result.error}\n"
-        "PASS: the fake grant was rejected with invalid_grant"
-    )
-    console.print(Panel(details, title="Client authentication", border_style="green"))
 
 
 @cli.group()

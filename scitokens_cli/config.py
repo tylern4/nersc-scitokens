@@ -1,6 +1,5 @@
 """Shared configuration and network safety helpers."""
 
-import base64
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_ISSUER = "https://scitokens.nersc.gov/scitokens-server"
-DEFAULT_CLIENT_ID = "scitokens-test-client"
+DEFAULT_CLIENT_ID = "nersc-scitokens-cli"
 DEFAULT_AUDIENCE = "https://dtn14.nersc.gov"
 DEFAULT_TOKEN_FILE = Path(".secrets/token")
 MAX_RESPONSE_BYTES = 1_048_576
@@ -80,17 +79,6 @@ def safe_oauth_error(value):
     if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value):
         return value
     return "unreported"
-
-
-def client_credentials(client_id=None, client_secret=None):
-    resolved_id = client_id or os.getenv("TEST_CLIENT_ID", DEFAULT_CLIENT_ID)
-    resolved_secret = client_secret or os.getenv("TEST_CLIENT_SECRET")
-    if not resolved_secret:
-        raise CliError(
-            "Set TEST_CLIENT_SECRET (for example: source .secrets/test-client.env)"
-        )
-    encoded = base64.b64encode(f"{resolved_id}:{resolved_secret}".encode()).decode("ascii")
-    return resolved_id, f"Basic {encoded}"
 
 
 def read_token(path):
