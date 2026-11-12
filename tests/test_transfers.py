@@ -216,11 +216,37 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(result.operations, ("create", "read", "overwrite", "delete"))
         self.assertFalse(result.retained)
         self.assertEqual(client.server, "root://server.invalid")
+        for file in client.files:
+            self.assertTrue(
+                file.url.startswith(
+                    "root://server.invalid//synthetic/scitokens-test-"
+                ),
+                file.url,
+            )
+        self.assertEqual(result.location, client.files[0].url)
         self.assertEqual(client.files[0].flags, FakeFlags.NEW | FakeFlags.UPDATE)
         self.assertEqual(client.files[1].flags, FakeFlags.READ)
         self.assertEqual(client.files[2].flags, FakeFlags.DELETE | FakeFlags.UPDATE)
         self.assertEqual(len(client.removed), 1)
         self.assertNotIn("synthetic-token-value", str(client.files))
+
+    def test_native_normalizes_double_leading_slash_only_in_url(self):
+        client = FakeXRootDClient()
+        result = test_native_transfer(
+            "roots://server.invalid:1094", "//synthetic", self.token_file,
+            client_module=client,
+        )
+        self.assertTrue(
+            result.location.startswith(
+                "roots://server.invalid:1094//synthetic/scitokens-test-"
+            ),
+            result.location,
+        )
+        self.assertNotIn("///synthetic", result.location)
+        self.assertEqual(
+            client.removed,
+            [f"//{result.location.split('1094//', 1)[1]}"],
+        )
 
     def test_native_keep_skips_delete(self):
         client = FakeXRootDClient()

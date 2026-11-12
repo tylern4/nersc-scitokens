@@ -293,7 +293,8 @@ def test_native_transfer(
     flags = client.flags.OpenFlags
     name = f"scitokens-test-{uuid.uuid4().hex}.txt"
     remote_path = f"{directory.rstrip('/')}/{name}"
-    remote_url = f"{server}{remote_path}"
+    # XRootD requires exactly // before the absolute path, including for //foo.
+    remote_url = f"{server}//{remote_path.lstrip('/')}"
     payload = (
         f"SciTokens native test {datetime.now(timezone.utc).isoformat()}\n"
     ).encode()

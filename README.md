@@ -75,13 +75,58 @@ Native access needs the optional `xrootd` dependency. Install it in an isolated 
 uv tool install --force 'nersc-scitokens[xrootd] @ git+https://github.com/tylern4/nersc-scitokens.git'
 ```
 
-Then run:
+### macOS CA setup for dtn14
+
+XRootD does not use the macOS system keychain. In addition, dtn14's native TLS service currently sends only its `dtn.nersc.gov` leaf certificate, while its HTTPS service sends the required InCommon intermediate. Supply that public intermediate to the native client without disabling verification.
+
+With Homebrew's `ca-certificates` and `openssl` packages installed, extract the intermediate from a verified HTTPS connection and append it to a separate CA bundle:
+
+```sh
+export CA_BUNDLE=/opt/homebrew/etc/ca-certificates/cert.pem
+export CA_WORK="$HOME/.xrootd/nersc/native-tls"
+mkdir -p "$CA_WORK"
+chmod 700 "$CA_WORK"
+
+openssl s_client \
+  -connect dtn14.nersc.gov:1094 \
+  -servername dtn14.nersc.gov \
+  -verify_hostname dtn14.nersc.gov \
+  -verify_return_error -CAfile "$CA_BUNDLE" -showcerts \
+  </dev/null >"$CA_WORK/https-chain.pem" &&
+
+python3 - "$CA_WORK/https-chain.pem" "$CA_BUNDLE" \
+  "$HOME/.xrootd/nersc/native-ca-bundle.pem" <<'PY'
+from pathlib import Path
+import sys
+
+chain, system_bundle, output = map(Path, sys.argv[1:])
+marker = "-----END CERTIFICATE-----"
+certificates = [
+    part + marker + "\n"
+    for part in chain.read_text().split(marker)
+    if "-----BEGIN CERTIFICATE-----" in part
+]
+assert len(certificates) >= 2, "No intermediate certificate in HTTPS chain"
+output.write_text(system_bundle.read_text().rstrip() + "\n" + certificates[1])
+output.chmod(0o600)
+print(f"Prepared {output} from a verified HTTPS chain")
+PY
+
+export X509_CERT_FILE="$HOME/.xrootd/nersc/native-ca-bundle.pem"
+unset X509_CERT_DIR
+```
+
+The `openssl s_client` command fails if the original HTTPS chain cannot be verified. Regenerate the supplemental bundle when dtn14's certificate chain changes. These steps are only a client workaround; the proper server-side fix is for native XRootD to send the same complete chain as HTTPS.
+
+### Run the transfer check
 
 ```sh
 nersc-scitokens xrootd native "/global/cfs/cdirs/das/$USER"
 ```
 
-Native mode uses `roots://dtn14.nersc.gov` by default. Add `--keep` to retain the test file for an ownership check, then delete it after confirming that it belongs to your NERSC account rather than the `xrootd` service account.
+Native mode uses `roots://dtn14.nersc.gov` by default. The command creates a random test file, reads and compares it, overwrites it, and deletes it.
+
+Add `--keep` to retain the file for an ownership check. Confirm that its POSIX owner is your NERSC account rather than the `xrootd` service account, then delete it. XRootD's `FileSystem.stat()` reports `owner`, `group`, and `modeoctstr` when the server provides extended information, so this check does not require SSH to dtn14.
 
 ## Command reference
 
