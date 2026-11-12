@@ -2,7 +2,7 @@
 
 `scitokens-cli` obtains and verifies tokens from the NERSC SciTokens issuer and tests access to NERSC storage through XRootD.
 
-The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are never printed by the CLI. New tokens are saved with mode `0600` under `.secrets/token` by default.
+The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are never printed by the CLI. New tokens are saved with mode `0600` at `~/.xrootd/nersc/token` by default.
 
 ## Install
 
@@ -24,8 +24,8 @@ uv tool install --force git+https://github.com/tylern4/nersc-scitokens.git
 No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Create a private directory for the issued token:
 
 ```sh
-mkdir -p .secrets
-chmod 700 .secrets
+mkdir -p ~/.xrootd/nersc
+chmod 700 ~/.xrootd/nersc
 ```
 
 ## Issue and verify a token

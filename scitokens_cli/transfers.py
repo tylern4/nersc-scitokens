@@ -287,7 +287,7 @@ def test_native_transfer(
 ):
     """Run native create/read/overwrite/delete checks through XRootD.client."""
     server, directory = validate_native_destination(server, directory)
-    Path(token_file).resolve(strict=True)
+    Path(token_file).expanduser().resolve(strict=True)
     read_token(Path(token_file))
     client = client_module or _load_xrootd_client()
     flags = client.flags.OpenFlags
@@ -300,7 +300,7 @@ def test_native_transfer(
     operations = []
     created = False
     filesystem = client.FileSystem(server)
-    token_path = str(Path(token_file).resolve())
+    token_path = str(Path(token_file).expanduser().resolve())
     previous_token_file = os.environ.get("BEARER_TOKEN_FILE")
     os.environ["BEARER_TOKEN_FILE"] = token_path
     try:

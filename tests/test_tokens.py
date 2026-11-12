@@ -3,6 +3,7 @@ from email.message import Message
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import tempfile
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 import urllib.error
 import urllib.parse
 
+from scitokens_cli.config import DEFAULT_TOKEN_FILE, read_token
 from scitokens_cli.tokens import (
     VerificationResult,
     exchange_code,
@@ -322,6 +324,18 @@ class TokenTests(unittest.TestCase):
                 server_factory=FakeOAuthServer,
             )
         self.assertEqual(self.token_file.read_text().strip(), "original-token")
+
+    def test_default_token_location_and_tilde_expansion(self):
+        self.assertEqual(
+            DEFAULT_TOKEN_FILE, Path.home() / ".xrootd" / "nersc" / "token"
+        )
+        with patch.dict(os.environ, {"HOME": self.temporary.name}):
+            token_path = Path("~/.xrootd/nersc/token")
+            write_private_token(token_path, "synthetic-home-token")
+            self.assertEqual(read_token(token_path), "synthetic-home-token")
+            resolved = Path(self.temporary.name) / ".xrootd" / "nersc" / "token"
+            self.assertEqual(resolved.read_text().strip(), "synthetic-home-token")
+            self.assertEqual(stat.S_IMODE(resolved.stat().st_mode), 0o600)
 
     def test_private_token_write_rejects_symlink_destination(self):
         canary = Path(self.temporary.name) / "canary"

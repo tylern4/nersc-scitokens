@@ -119,6 +119,7 @@ def exchange_code(issuer, code, verifier, *, client_id=None, opener=None):
 
 
 def write_private_token(path, token):
+    path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise CliError(f"Refusing to replace a symbolic-link token path: {path}")
@@ -203,7 +204,7 @@ def issue_token(
         expected_audience=expected_audience,
         opener=network,
     )
-    output = Path(output)
+    output = Path(output).expanduser()
     write_private_token(output, token)
     printable = {
         key: verified.claims.get(key)

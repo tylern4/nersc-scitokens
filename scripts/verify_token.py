@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from scitokens_cli.config import DEFAULT_ISSUER, CliError
+from scitokens_cli.config import DEFAULT_ISSUER, DEFAULT_TOKEN_FILE, CliError
 from scitokens_cli.tokens import verify_token
 
 
@@ -15,7 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--issuer", default=os.getenv("ISSUER", DEFAULT_ISSUER))
     parser.add_argument("--token-file", type=Path, default=Path(
-        os.getenv("TOKEN_FILE", ".secrets/token")
+        os.getenv("TOKEN_FILE", str(DEFAULT_TOKEN_FILE))
     ))
     parser.add_argument("--ca-file", default=os.getenv("ISSUER_CA_FILE"))
     args = parser.parse_args()

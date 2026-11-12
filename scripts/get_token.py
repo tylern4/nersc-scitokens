@@ -7,14 +7,14 @@ import os
 from pathlib import Path
 import sys
 
-from scitokens_cli.config import DEFAULT_ISSUER, CliError
+from scitokens_cli.config import DEFAULT_ISSUER, DEFAULT_TOKEN_FILE, CliError
 from scitokens_cli.tokens import issue_token
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--issuer", default=os.getenv("ISSUER", DEFAULT_ISSUER))
-    parser.add_argument("--output", default=os.getenv("TOKEN_FILE", ".secrets/token"))
+    parser.add_argument("--output", default=os.getenv("TOKEN_FILE", str(DEFAULT_TOKEN_FILE)))
     parser.add_argument("--ca-file", default=os.getenv("ISSUER_CA_FILE"))
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
