@@ -73,6 +73,24 @@ class Callback(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def parse_pasted_callback(value):
+    """Extract a callback query without trusting a different redirect target."""
+    try:
+        target = urllib.parse.urlsplit(value.strip())
+    except ValueError as error:
+        raise CliError("Paste the full callback URL from the browser address bar") from error
+    if (
+        target.scheme != "http"
+        or target.netloc != "127.0.0.1:8765"
+        or target.path != "/callback"
+        or target.fragment
+    ):
+        raise CliError(
+            f"Paste the full callback URL beginning with {REDIRECT_URI}?"
+        )
+    return urllib.parse.parse_qs(target.query)
+
+
 def exchange_code(issuer, code, verifier, *, client_id=None, opener=None):
     resolved_id = client_id or DEFAULT_CLIENT_ID
     body = urllib.parse.urlencode({
@@ -144,9 +162,11 @@ def issue_token(
     expected_audience=None,
     client_id=None,
     no_browser=False,
+    paste_code=False,
     show_url=print,
     open_browser=webbrowser.open,
     server_factory=http.server.HTTPServer,
+    read_callback=input,
     opener=None,
 ):
     issuer = validate_issuer(issuer)
@@ -169,31 +189,45 @@ def issue_token(
         "code_challenge_method": "S256",
     })
     authorization_url = f"{issuer}/authorize?{query}"
-    server = server_factory(("127.0.0.1", 8765), Callback)
-    server.callback_query = None
+    server = None
+    if not paste_code:
+        server = server_factory(("127.0.0.1", 8765), Callback)
+        server.callback_query = None
+    response = None
     try:
         show_url(authorization_url)
-        if not no_browser:
-            open_browser(authorization_url)
-        server.serve_forever()
+        if paste_code:
+            try:
+                response = parse_pasted_callback(read_callback(
+                    "Paste the full callback URL from the browser address bar: "
+                ))
+            except EOFError:
+                raise CliError("No OAuth callback URL was provided") from None
+        else:
+            if not no_browser:
+                open_browser(authorization_url)
+            server.serve_forever()
+            response = server.callback_query
     except KeyboardInterrupt:
         raise CliError("Interrupted before the OAuth callback arrived") from None
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
 
-    response = server.callback_query or {}
-    if response.get("state", [None])[0] != state:
+    response = response or {}
+    if response.get("state") != [state]:
         raise CliError("OAuth callback state did not match; no token was requested")
     if "error" in response:
         error_name = safe_oauth_error(response["error"][0])
         raise CliError(f"Authorization failed: {error_name}")
-    if "code" not in response:
-        raise CliError("Authorization callback had no code")
+    codes = response.get("code", [])
+    if len(codes) != 1 or not codes[0]:
+        raise CliError("Authorization callback did not have exactly one code")
 
     network = opener or build_opener(ca_file)
     token = exchange_code(
         issuer,
-        response["code"][0],
+        codes[0],
         verifier,
         client_id=resolved_id,
         opener=network,

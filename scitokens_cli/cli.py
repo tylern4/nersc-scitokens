@@ -108,9 +108,14 @@ def token():
 @click.option(
     "--no-browser", is_flag=True, help="Print the login URL without opening a browser."
 )
+@click.option(
+    "--paste-code",
+    is_flag=True,
+    help="Headless login: paste the full callback URL instead of starting a listener.",
+)
 @click.pass_obj
 @handle_errors
-def issue(console, issuer, ca_file, token_file, no_browser):
+def issue(console, issuer, ca_file, token_file, no_browser, paste_code):
     """Run the interactive Globus token flow."""
     def show_url(url):
         console.print("Authenticate with Globus and your NERSC identity:")
@@ -120,7 +125,8 @@ def issue(console, issuer, ca_file, token_file, no_browser):
         issuer,
         token_file,
         ca_file=ca_file,
-        no_browser=no_browser,
+        no_browser=no_browser or paste_code,
+        paste_code=paste_code,
         show_url=show_url,
     )
     console.print(Panel(

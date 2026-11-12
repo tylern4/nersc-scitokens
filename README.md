@@ -27,7 +27,17 @@ Run the interactive NERSC/Globus login:
 nersc-scitokens token issue
 ```
 
-The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. It creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
+By default, the command opens a browser, starts a loopback listener on `127.0.0.1:8765`, verifies the returned token, and prints selected claims rather than the token itself. `--no-browser` prints the login URL without opening a browser but still requires the loopback listener to receive the callback.
+
+The command creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens are configured to expire after 11 days; run the command again to get a fresh token. An already issued token keeps its original expiration. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
+
+For an SSH or headless session without port forwarding, opt in to manual callback entry:
+
+```sh
+nersc-scitokens token issue --paste-code
+```
+
+Open the printed authorization URL in a browser on another machine. After login, the browser cannot connect to `127.0.0.1:8765`; this is expected. Copy the complete callback URL, including its `code` and `state` parameters, from the browser address bar and paste it at the terminal prompt. The CLI checks the exact registered callback and OAuth state before exchanging the code. It does not open a browser or start a listener in this mode, and the token is saved on the machine running the command. The normal loopback flow remains the default.
 
 Check the token again while it remains valid:
 

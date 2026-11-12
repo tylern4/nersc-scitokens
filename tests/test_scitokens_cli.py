@@ -65,8 +65,22 @@ class CliTests(unittest.TestCase):
             "https://issuer.invalid", Path(".secrets/synthetic-token")
         ))
         self.assertTrue(issue.call_args.kwargs["no_browser"])
+        self.assertFalse(issue.call_args.kwargs["paste_code"])
         self.assertNotIn("synthetic-secret", self.stream.getvalue())
         self.assertIn("Token issued", self.stream.getvalue())
+
+    def test_issue_paste_code_is_explicit_and_disables_browser(self):
+        issued = IssuedToken(
+            claims={"iss": "https://issuer.invalid", "sub": "synthetic-user", "exp": 123},
+            output=Path("synthetic-token"),
+        )
+        with patch("scitokens_cli.cli.issue_token", return_value=issued) as issue:
+            status = main([
+                "token", "issue", "--token-file", "synthetic-token", "--paste-code",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        self.assertTrue(issue.call_args.kwargs["no_browser"])
+        self.assertTrue(issue.call_args.kwargs["paste_code"])
 
     def test_verify_uses_direct_function_for_local_jwt_verification(self):
         verified = VerificationResult(

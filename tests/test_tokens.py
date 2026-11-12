@@ -258,6 +258,89 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(verify.call_args.args[:2], (issuer, token))
         browser.assert_called_once_with(shown["url"])
 
+    def test_paste_code_uses_callback_url_without_browser_or_listener(self):
+        issuer = "https://issuer.invalid"
+        claims = {
+            "iss": issuer, "sub": "synthetic-user",
+            "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic", "exp": 123,
+        }
+        token = unsigned_jwt(claims)
+        verified = VerificationResult(
+            claims={**claims, "iat": 100},
+            expected_audience="https://dtn14.nersc.gov",
+        )
+        shown = {}
+        browser = Mock()
+        server_factory = Mock()
+
+        def read_callback(prompt):
+            self.assertIn("full callback URL", prompt)
+            state = urllib.parse.parse_qs(
+                urllib.parse.urlsplit(shown["url"]).query
+            )["state"][0]
+            query = urllib.parse.urlencode({"state": state, "code": "synthetic-code"})
+            return f"http://127.0.0.1:8765/callback?{query}"
+
+        with (
+            patch("scitokens_cli.tokens.exchange_code", return_value=token) as exchange,
+            patch("scitokens_cli.tokens.verify_jwt", return_value=verified),
+        ):
+            issue_token(
+                issuer, self.token_file,
+                paste_code=True,
+                show_url=lambda url: shown.update(url=url),
+                open_browser=browser,
+                server_factory=server_factory,
+                read_callback=read_callback,
+            )
+        self.assertEqual(exchange.call_args.args[1], "synthetic-code")
+        self.assertEqual(self.token_file.read_text().strip(), token)
+        browser.assert_not_called()
+        server_factory.assert_not_called()
+
+    def test_paste_code_rejects_wrong_state_before_token_exchange(self):
+        from scitokens_cli.config import CliError
+        callback = "http://127.0.0.1:8765/callback?code=synthetic-code&state=wrong"
+        with (
+            patch("scitokens_cli.tokens.exchange_code") as exchange,
+            self.assertRaisesRegex(CliError, "state did not match"),
+        ):
+            issue_token(
+                "https://issuer.invalid", self.token_file,
+                paste_code=True, show_url=Mock(),
+                read_callback=Mock(return_value=callback),
+                server_factory=Mock(),
+            )
+        exchange.assert_not_called()
+        self.assertEqual(
+            self.token_file.read_text().strip(),
+            "synthetic-header.synthetic-payload.signature",
+        )
+
+    def test_paste_code_requires_the_registered_callback_url(self):
+        from scitokens_cli.config import CliError
+        invalid_callbacks = (
+            "synthetic-code",
+            "https://attacker.invalid/callback?code=synthetic-code&state=wrong",
+        )
+        for callback in invalid_callbacks:
+            with self.subTest(callback=callback):
+                with (
+                    patch("scitokens_cli.tokens.exchange_code") as exchange,
+                    self.assertRaisesRegex(CliError, "full callback URL"),
+                ):
+                    issue_token(
+                        "https://issuer.invalid", self.token_file,
+                        paste_code=True, show_url=Mock(),
+                        read_callback=Mock(return_value=callback),
+                        server_factory=Mock(),
+                    )
+                exchange.assert_not_called()
+        self.assertEqual(
+            self.token_file.read_text().strip(),
+            "synthetic-header.synthetic-payload.signature",
+        )
+
     def test_malformed_authorization_error_is_not_echoed(self):
         shown = {}
 
