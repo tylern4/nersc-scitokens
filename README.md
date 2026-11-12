@@ -36,7 +36,7 @@ Run the interactive NERSC/Globus login:
 nersc-scitokens token issue
 ```
 
-The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token.
+The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
 
 Check the token again while it remains valid:
 

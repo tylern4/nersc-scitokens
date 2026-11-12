@@ -337,6 +337,27 @@ class TokenTests(unittest.TestCase):
             self.assertEqual(resolved.read_text().strip(), "synthetic-home-token")
             self.assertEqual(stat.S_IMODE(resolved.stat().st_mode), 0o600)
 
+    def test_expired_saved_jwt_gets_renewal_instruction(self):
+        from scitokens_cli.config import CliError
+
+        token = unsigned_jwt({"exp": 1_700_000_000, "scope": "synthetic"})
+        self.token_file.write_text(token)
+        with self.assertRaisesRegex(CliError, "nersc-scitokens token issue") as caught:
+            read_token(self.token_file)
+        self.assertNotIn(token, str(caught.exception))
+        self.assertIn("2023-11-14T22:13:20+00:00", str(caught.exception))
+
+        token = unsigned_jwt({"exp": 2_000_000_000})
+        self.token_file.write_text(token)
+        self.assertEqual(read_token(self.token_file), token)
+
+        nested_claims = base64.urlsafe_b64encode(
+            b"[" * 1100 + b"]" * 1100
+        ).rstrip(b"=").decode()
+        token = f"synthetic-header.{nested_claims}.synthetic-signature"
+        self.token_file.write_text(token)
+        self.assertEqual(read_token(self.token_file), token)
+
     def test_private_token_write_rejects_symlink_destination(self):
         canary = Path(self.temporary.name) / "canary"
         canary.write_text("do not overwrite", encoding="ascii")

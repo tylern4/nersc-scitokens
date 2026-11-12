@@ -1,5 +1,7 @@
 """Shared configuration and network safety helpers."""
 
+import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -92,4 +94,38 @@ def read_token(path):
         raise CliError(f"Cannot read token file {path}: {error}") from None
     if not token or any(character.isspace() for character in token):
         raise CliError(f"Token file is empty or contains whitespace: {path}")
+    _check_token_expiry(token)
     return token
+
+
+def _check_token_expiry(token):
+    """Give a renewal hint without treating unsigned JWT claims as verified."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return
+    payload = parts[1]
+    try:
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except (UnicodeError, ValueError, RecursionError):
+        return
+    if not isinstance(claims, dict):
+        return
+    expires = claims.get("exp")
+    if (
+        isinstance(expires, bool)
+        or not isinstance(expires, (int, float))
+        or expires > datetime.now(timezone.utc).timestamp()
+    ):
+        return
+    try:
+        timestamp = datetime.fromtimestamp(expires, timezone.utc).isoformat(
+            timespec="seconds"
+        )
+    except (OSError, OverflowError, ValueError):
+        timestamp = str(expires)
+    raise CliError(
+        f"The saved token expired at {timestamp}. "
+        "Run 'nersc-scitokens token issue' to obtain a new token."
+    )
