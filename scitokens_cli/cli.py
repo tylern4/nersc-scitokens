@@ -25,6 +25,7 @@ from .config import (
 from .tokens import issue_token, verify_token
 from .transfers import (
     native_download,
+    native_du,
     native_list,
     native_mkdir,
     native_rm,
@@ -320,6 +321,12 @@ class DownloadProgress:
                     refresh=False,
                 )
 
+    def finish_scan(self):
+        with self._lock:
+            if self._bar is not None:
+                self._bar.set_description(f"Scanned {self._label}")
+                self._bar.refresh()
+
     def set_total(self, size_bytes, file_count=1):
         with self._lock:
             self._total_files = file_count
@@ -371,6 +378,49 @@ def show_stat(console, result, *, json_output=False):
     console.print(table)
 
 
+@xrootd.command("du")
+@click.argument("path")
+@native_options
+@click.option("--json", "json_output", is_flag=True, help="Emit JSON.")
+@click.option(
+    "--progress/--no-progress", "progress_output", default=True, show_default=True,
+    help="Show scan progress when output is a terminal.",
+)
+@click.option(
+    "--jobs", type=click.IntRange(1, 32), default=4, show_default=True,
+    help="Concurrent directory scans.",
+)
+@click.pass_obj
+@handle_errors
+def disk_usage(console, path, server, token_file, json_output, progress_output, jobs):
+    """Summarize recursive apparent byte, file, and directory counts."""
+    progress = DownloadProgress(
+        console, path, enabled=progress_output and not json_output
+    )
+    try:
+        result = native_du(
+            path, token_file, server=server, jobs=jobs, progress=progress
+        )
+    finally:
+        progress.close()
+    if json_output:
+        console.print_json(data=asdict(result))
+        return
+    table = Table(title=result.path, box=None)
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row("Path", result.path)
+    table.add_row(
+        "Bytes" if result.complete else "Known bytes",
+        f"{result.size_bytes:,} ({tqdm.format_sizeof(result.size_bytes)})",
+    )
+    table.add_row("Files", str(result.file_count))
+    table.add_row("Directories (including PATH)", str(result.directory_count))
+    if not result.complete:
+        table.add_row("Complete", "No; the server omitted one or more file sizes")
+    console.print(table)
+
+
 @xrootd.command("upload")
 @click.argument("local_path", type=click.Path(path_type=Path))
 @click.argument("path")
@@ -401,7 +451,7 @@ def upload_file(console, local_path, path, server, token_file, force):
 )
 @click.option(
     "--jobs", type=click.IntRange(1, 32), default=4, show_default=True,
-    help="Concurrent files for a recursive download.",
+    help="Concurrent directory scans and files for a recursive download.",
 )
 @click.option(
     "--progress/--no-progress", "progress_output", default=True, show_default=True,

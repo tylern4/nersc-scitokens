@@ -105,15 +105,18 @@ nersc-scitokens xrootd download "$work/remote-file.bin" downloaded-file.bin
 nersc-scitokens xrootd download /global/cfs/cdirs/nstaff/gsharing/test-share . --recursive --jobs 4
 nersc-scitokens xrootd ls "$work" --json
 nersc-scitokens xrootd stat "$work/remote-file.bin" --json
+nersc-scitokens xrootd du "$work" --jobs 4
 nersc-scitokens xrootd rm "$work/remote-file.bin"
 nersc-scitokens xrootd rm "$work" --directory
 ```
 
 `ls FILE` shows the same metadata as `stat FILE`. Both metadata commands accept `--json`. Directory listings serialize as an object with `path` and `entries`; individual metadata includes numeric sizes and Unix timestamps.
 
+`du PATH` recursively sums apparent file sizes from native metadata, rather than physical block usage. It reports known bytes, files, and directories, including the starting directory in the directory count. A single file uses its metadata directly. Directory scans use four concurrent listings by default, configurable with `--jobs 1` through `--jobs 32`. Scans show progress by default; use `--no-progress` to disable it. `du --json` emits the byte total, both counts, and `complete` without progress. If the server omits any file size, the byte total is the known subtotal and `complete` is `false`.
+
 Uploads stream local files and refuse to replace remote files unless `--force` is given. Forced uploads write and close a unique sibling staging file before renaming it into place. A failed non-forced upload retains its exclusive partial destination and names it in a warning, because automatic deletion could race another writer. Downloads default to the remote basename in the current directory. An existing directory argument has the same effect. Downloads use a private, mode-`0600` temporary file followed by atomic installation and also require `--force` to replace an existing destination.
 
-`download --recursive` copies a directory into `LOCAL_PATH/NAME`, preserving nested directories. It is off by default for directory paths. The scan phase shows files, directories, and known bytes; the transfer phase shows total bytes and completed files. Both appear by default in a terminal. Use `--no-progress` to disable them and `--jobs N` to select 1 through 32 concurrent files, with four as the default. Each file is atomically installed independently. If a recursive transfer fails, already downloaded files and new directories remain, but partial `.part` files from active transfers are removed. Avoid recursively downloading into directories that other local users can modify.
+`download --recursive` copies a directory into `LOCAL_PATH/NAME`, preserving nested directories. It is off by default for directory paths. The scan phase shows files, directories, and known bytes; the transfer phase shows total bytes and completed files. Both appear by default in a terminal. Use `--no-progress` to disable them and `--jobs N` to select 1 through 32 directory-scan and file-download workers, with four as the default. Each file is atomically installed independently. If a recursive transfer fails, already downloaded files and new directories remain, but partial `.part` files from active transfers are removed. Avoid recursively downloading into directories that other local users can modify.
 
 `rm` removes one file; `rm --directory` only removes an empty directory. `mkdir --parents` (`-p`) creates missing parents. There is no recursive deletion.
 
@@ -127,6 +130,7 @@ nersc-scitokens xrootd throughput URL [--size-gib N]
 nersc-scitokens xrootd native PATH [--keep]
 nersc-scitokens xrootd ls PATH [--json]
 nersc-scitokens xrootd stat PATH [--json]
+nersc-scitokens xrootd du PATH [--json] [--jobs N] [--no-progress]
 nersc-scitokens xrootd upload LOCAL_PATH PATH [--force]
 nersc-scitokens xrootd download PATH [LOCAL_PATH] [--recursive] [--jobs N] [--force]
 nersc-scitokens xrootd rm PATH [--directory]

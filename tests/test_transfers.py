@@ -14,6 +14,7 @@ from scitokens_cli import transfers
 from scitokens_cli.config import CliError, DEFAULT_NATIVE_SERVER
 from scitokens_cli.transfers import (
     native_download,
+    native_du,
     native_list,
     native_mkdir,
     native_rm,
@@ -427,6 +428,103 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(result.mtime, 123)
         self.assertEqual(result.ctime, 124)
 
+    def test_native_du_defaults_to_dtn14_and_reports_scan_progress(self):
+        client = FakeXRootDTreeClient()
+        result = native_du("/tree", self.token_file, client_module=client)
+        self.assertEqual(client.server, DEFAULT_NATIVE_SERVER)
+        self.assertEqual(result.path, "/tree")
+        self.assertEqual(result.size_bytes, 24)
+        self.assertEqual(result.file_count, 2)
+        self.assertEqual(result.directory_count, 3)
+        self.assertTrue(result.complete)
+
+        progress = unittest.mock.Mock()
+        native_du(
+            "/tree", self.token_file, progress=progress, client_module=client
+        )
+        progress.begin_scan.assert_called_once_with()
+        self.assertEqual(progress.scan_entry.call_count, 4)
+        progress.finish_scan.assert_called_once_with()
+
+    def test_native_du_uses_parallel_scans_and_rejects_unsafe_names(self):
+        client = FakeXRootDTreeClient()
+        with unittest.mock.patch(
+            "scitokens_cli.transfers.ThreadPoolExecutor", wraps=ThreadPoolExecutor
+        ) as pool:
+            native_du(
+                "/tree", self.token_file, jobs=3, client_module=client
+            )
+        pool.assert_called_once_with(max_workers=3, thread_name_prefix="nersc-scan")
+
+        for name in ("../escape", "nested/name", "nested\\name", "unsafe\x00name"):
+            with self.subTest(name=name):
+                client.listings["/tree"] = [
+                    SimpleNamespace(name=name,
+                        statinfo=SimpleNamespace(**vars(client.info))),
+                ]
+                with self.assertRaisesRegex(CliError, "unsafe entry name"):
+                    native_du("/tree", self.token_file, client_module=client)
+                self.assertEqual(client.list_path, "/tree")
+
+    def test_shared_walk_cancels_pending_listings_on_early_exit(self):
+        pools = []
+
+        def make_pool(*args, **kwargs):
+            pool = ThreadPoolExecutor(*args, **kwargs)
+            pool.shutdown = unittest.mock.Mock(wraps=pool.shutdown)
+            pools.append(pool)
+            return pool
+
+        for interruption in (False, True):
+            with self.subTest(interruption=interruption):
+                client = FakeXRootDTreeClient()
+                with (
+                    unittest.mock.patch(
+                        "scitokens_cli.transfers.ThreadPoolExecutor",
+                        side_effect=make_pool,
+                    ),
+                    unittest.mock.patch(
+                        "scitokens_cli.transfers.wait",
+                        side_effect=KeyboardInterrupt if interruption else transfers.wait,
+                    ),
+                ):
+                    walker = transfers._walk_directory(
+                        client, DEFAULT_NATIVE_SERVER, "/tree", jobs=2
+                    )
+                    if interruption:
+                        with self.assertRaises(KeyboardInterrupt):
+                            next(walker)
+                    else:
+                        self.assertTrue(next(walker)[3])
+                        self.assertTrue(next(walker)[3])
+                        walker.close()
+                pools.pop().shutdown.assert_called_once_with(
+                    wait=True, cancel_futures=True
+                )
+
+    def test_native_du_handles_files_and_unknown_sizes(self):
+        client = FakeXRootDClient()
+        result = native_du("/synthetic/file", self.token_file, client_module=client)
+        self.assertEqual(result.size_bytes, 12)
+        self.assertEqual(result.file_count, 1)
+        self.assertEqual(result.directory_count, 0)
+        self.assertFalse(hasattr(client, "list_path"))
+
+        client.info.size = None
+        result = native_du("/synthetic/file", self.token_file, client_module=client)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.size_bytes, 0)
+
+        tree = FakeXRootDTreeClient()
+        file_info = tree.listings["/tree"][2].statinfo
+        tree.listings["/tree"][2].statinfo = SimpleNamespace(
+            **{**vars(file_info), "size": None}
+        )
+        result = native_du("/tree", self.token_file, client_module=tree)
+        self.assertEqual(result.size_bytes, 12)
+        self.assertEqual(result.file_count, 2)
+        self.assertFalse(result.complete)
+
     def test_native_upload_streams_and_defaults_to_exclusive_create(self):
         client = FakeXRootDClient()
         source = Path(self.temporary.name) / "source.bin"
@@ -574,9 +672,9 @@ class TransferTests(unittest.TestCase):
                 "/tree", destination, self.token_file,
                 recursive=True, jobs=2, progress=progress, client_module=client,
             )
-        pool.assert_called_once_with(
-            max_workers=2, thread_name_prefix="nersc-download"
-        )
+        self.assertEqual(pool.call_count, 2)
+        pool.assert_any_call(max_workers=2, thread_name_prefix="nersc-scan")
+        pool.assert_any_call(max_workers=2, thread_name_prefix="nersc-download")
         progress.begin_scan.assert_called_once_with()
         self.assertEqual(progress.scan_entry.call_count, 4)
         progress.set_total.assert_called_once_with(24, 2)

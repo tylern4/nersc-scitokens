@@ -1,6 +1,6 @@
 """Disposable-file transfer checks using Python HTTP and XRootD clients."""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -61,6 +61,15 @@ class NativeStat:
 class NativeListing:
     path: str
     entries: tuple[NativeStat, ...]
+
+
+@dataclass(frozen=True)
+class NativeUsage:
+    path: str
+    size_bytes: int
+    file_count: int
+    directory_count: int
+    complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -474,6 +483,56 @@ def native_stat(
     return result
 
 
+def native_du(
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    jobs=4,
+    progress=None,
+    client_module=None,
+):
+    """Sum apparent file sizes using parallel native directory listings."""
+    server, remote_path = validate_native_destination(server, path)
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        status, info = filesystem.stat(remote_path)
+        _check_status(status, "stat")
+        if not info.flags & client.flags.StatInfoFlags.IS_DIR:
+            if progress is not None:
+                progress.set_total(info.size)
+                progress.advance(info.size or 0)
+                progress.finish_file()
+            return NativeUsage(
+                remote_path, info.size or 0, 1, 0,
+                complete=info.size is not None,
+            )
+        if progress is not None:
+            progress.begin_scan()
+        file_count = 0
+        directory_count = 1
+        size_bytes = 0
+        complete = True
+        for directory, name, size, is_directory in _walk_directory(
+            client, server, remote_path, jobs=jobs
+        ):
+            if progress is not None:
+                progress.scan_entry(size, is_directory=is_directory)
+            if is_directory:
+                directory_count += 1
+            else:
+                file_count += 1
+                if size is None:
+                    complete = False
+                else:
+                    size_bytes += size
+    if progress is not None:
+        progress.finish_scan()
+    return NativeUsage(
+        remote_path, size_bytes, file_count, directory_count, complete=complete
+    )
+
+
 def native_rm(
     path,
     token_file,
@@ -628,7 +687,7 @@ def native_download(
             if not name:
                 raise CliError("A directory download needs a non-root remote path")
             return _download_directory(
-                client, filesystem, server, remote_path, destination / name,
+                client, server, remote_path, destination / name,
                 force=force, chunk_size=chunk_size, jobs=jobs, progress=progress,
             )
         if destination.is_dir():
@@ -707,8 +766,66 @@ def _download_file(
     return NativeCopyResult(remote_url, destination, offset)
 
 
+def _checked_native_entry_name(name):
+    """Keep server-provided entry names within one directory."""
+    if name in ("", ".", "..") or any(
+        character in name for character in ("/", "\\", "\x00", "?")
+    ):
+        raise CliError("The native server returned an unsafe entry name")
+    return name
+
+
+def _list_directory_entries(client, server, directory):
+    """List with one filesystem handle per worker."""
+    filesystem = client.FileSystem(server)
+    status, listing = filesystem.dirlist(
+        directory, client.flags.DirListFlags.STAT
+    )
+    _check_status(status, "directory list")
+    entries = []
+    for entry in listing:
+        name = _checked_native_entry_name(entry.name)
+        is_directory = bool(
+            entry.statinfo.flags & client.flags.StatInfoFlags.IS_DIR
+        )
+        entries.append((directory, name, entry.statinfo.size, is_directory))
+    return entries
+
+
+def _walk_directory(client, server, remote_path, *, jobs):
+    """Walk with bounded directory-listing concurrency and named workers."""
+    if not 1 <= jobs <= 32:
+        raise CliError("The native directory worker count must be between 1 and 32")
+    pool = ThreadPoolExecutor(
+        max_workers=jobs, thread_name_prefix="nersc-scan"
+    )
+    pending = {}
+    try:
+        pending[
+            pool.submit(_list_directory_entries, client, server, remote_path)
+        ] = remote_path
+        visited = {remote_path}
+        while pending:
+            ready, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in ready:
+                pending.pop(future)
+                for parent, name, size, is_directory in future.result():
+                    yield parent, name, size, is_directory
+                    if is_directory:
+                        child = f"{parent.rstrip('/')}/{name}"
+                        if child not in visited:
+                            visited.add(child)
+                            pending[
+                                pool.submit(_list_directory_entries, client, server, child)
+                            ] = child
+    finally:
+        # Exit paths include consumer errors, interrupts, and generator closure.
+        # Running XRootD calls must finish before the environment lock is released.
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def _download_directory(
-    client, filesystem, server, remote_path, destination, *, force, chunk_size,
+    client, server, remote_path, destination, *, force, chunk_size,
     jobs, progress,
 ):
     """Enumerate once, then download files concurrently beneath one local tree."""
@@ -719,48 +836,32 @@ def _download_directory(
         raise CliError(f"Local destination is not a directory: {destination}")
     if progress is not None:
         progress.begin_scan()
-    pending = [(remote_path, destination)]
-    visited = set()
+    local_directories = {remote_path: destination}
     downloads = []
     expected_total = 0
     unknown_sizes = set()
-    while pending:
-        remote_directory, local_directory = pending.pop()
-        if remote_directory in visited:
-            continue
-        visited.add(remote_directory)
-        status, listing = filesystem.dirlist(
-            remote_directory, client.flags.DirListFlags.STAT
-        )
-        _check_status(status, "directory list")
-        for entry in listing:
-            name = entry.name
-            if name in ("", ".", "..") or "/" in name or "\\" in name:
-                raise CliError("The native server returned an unsafe entry name")
-            child_remote = f"{remote_directory.rstrip('/')}/{name}"
-            child_local = local_directory / name
-            is_directory = entry.statinfo.flags & client.flags.StatInfoFlags.IS_DIR
-            if progress is not None:
-                progress.scan_entry(
-                    entry.statinfo.size, is_directory=bool(is_directory)
+    for parent, name, size, is_directory in _walk_directory(
+        client, server, remote_path, jobs=jobs
+    ):
+        child_remote = f"{parent.rstrip('/')}/{name}"
+        child_local = local_directories[parent] / name
+        if progress is not None:
+            progress.scan_entry(size, is_directory=is_directory)
+        if is_directory:
+            if child_local.is_symlink():
+                raise CliError(
+                    f"Refusing to download through a local symlink: {child_local}"
                 )
-            if is_directory:
-                if child_local.is_symlink():
-                    raise CliError(
-                        f"Refusing to download through a local symlink: {child_local}"
-                    )
-                child_local.mkdir(exist_ok=True)
-                if not child_local.is_dir():
-                    raise CliError(
-                        f"Local destination is not a directory: {child_local}"
-                    )
-                pending.append((child_remote, child_local))
+            child_local.mkdir(exist_ok=True)
+            if not child_local.is_dir():
+                raise CliError(f"Local destination is not a directory: {child_local}")
+            local_directories[child_remote] = child_local
+        else:
+            downloads.append((child_remote, child_local))
+            if size is not None:
+                expected_total += size
             else:
-                downloads.append((child_remote, child_local))
-                if entry.statinfo.size is not None:
-                    expected_total += entry.statinfo.size
-                else:
-                    unknown_sizes.add(child_remote)
+                unknown_sizes.add(child_remote)
     if progress is not None:
         progress.set_total(
             None if unknown_sizes else expected_total, len(downloads)

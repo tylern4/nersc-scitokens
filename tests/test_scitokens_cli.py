@@ -16,6 +16,7 @@ from scitokens_cli.transfers import (
     NativeCopyResult,
     NativeListing,
     NativeStat,
+    NativeUsage,
     ThroughputResult,
     TransferResult,
 )
@@ -274,6 +275,31 @@ class CliTests(unittest.TestCase):
         directory = json.loads(self.stream.getvalue())
         self.assertEqual(directory["path"], "/synthetic")
         self.assertEqual(directory["entries"], outputs[0:1])
+
+    def test_native_du_json_suppresses_progress_and_serializes_usage(self):
+        usage = NativeUsage(
+            path="/synthetic/directory", size_bytes=123, file_count=2,
+            directory_count=3, complete=False,
+        )
+        with (
+            patch("scitokens_cli.cli.DownloadProgress") as tracker,
+            patch("scitokens_cli.cli.native_du", return_value=usage) as du,
+        ):
+            status = main([
+                "xrootd", "du", usage.path, "--json", "--jobs", "2",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        du.assert_called_once_with(
+            usage.path, Path("synthetic-token"), server=DEFAULT_NATIVE_SERVER,
+            jobs=2, progress=tracker.return_value,
+        )
+        self.assertFalse(tracker.call_args.kwargs["enabled"])
+        tracker.return_value.close.assert_called_once_with()
+        self.assertEqual(json.loads(self.stream.getvalue()), {
+            "path": usage.path, "size_bytes": 123, "file_count": 2,
+            "directory_count": 3, "complete": False,
+        })
 
     def test_progress_switches_from_scan_to_bytes_and_files(self):
         with (
