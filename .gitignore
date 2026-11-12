@@ -1,0 +1,23 @@
+# Local credentials, tokens, private policies, and rendered test output
+.secrets/
+.test/
+.env
+*.env
+*.token
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+values-spin-client.yaml
+values-nersc-access.yaml
+
+# Local tools and generated artifacts
+.cache/
+.venv/
+__pycache__/
+*.py[cod]
+*.tgz
+.DS_Store
