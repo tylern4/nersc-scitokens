@@ -416,9 +416,26 @@ def disk_usage(console, path, server, token_file, json_output, progress_output, 
     )
     table.add_row("Files", str(result.file_count))
     table.add_row("Directories (including PATH)", str(result.directory_count))
+    if result.unreadable_directories:
+        table.add_row(
+            "Unreadable directories", str(len(result.unreadable_directories))
+        )
     if not result.complete:
-        table.add_row("Complete", "No; the server omitted one or more file sizes")
+        table.add_row(
+            "Complete", "No; some file sizes or directory contents were unavailable"
+        )
     console.print(table)
+    if not json_output:
+        for directory in result.unreadable_directories[:3]:
+            console.print(Text(
+                f"Permission denied: {directory}", style="yellow"
+            ))
+        remaining = len(result.unreadable_directories) - 3
+        if remaining > 0:
+            console.print(Text(
+                f"Permission denied for {remaining} more directories.",
+                style="yellow",
+            ))
 
 
 @xrootd.command("upload")

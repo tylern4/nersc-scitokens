@@ -70,6 +70,7 @@ class NativeUsage:
     file_count: int
     directory_count: int
     complete: bool = True
+    unreadable_directories: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -513,8 +514,10 @@ def native_du(
         directory_count = 1
         size_bytes = 0
         complete = True
+        unreadable = []
         for directory, name, size, is_directory in _walk_directory(
-            client, server, remote_path, jobs=jobs
+            client, server, remote_path, jobs=jobs,
+            on_unreadable=unreadable.append,
         ):
             if progress is not None:
                 progress.scan_entry(size, is_directory=is_directory)
@@ -529,7 +532,9 @@ def native_du(
     if progress is not None:
         progress.finish_scan()
     return NativeUsage(
-        remote_path, size_bytes, file_count, directory_count, complete=complete
+        remote_path, size_bytes, file_count, directory_count,
+        complete=complete and not unreadable,
+        unreadable_directories=tuple(unreadable),
     )
 
 
@@ -768,11 +773,28 @@ def _download_file(
 
 def _checked_native_entry_name(name):
     """Keep server-provided entry names within one directory."""
-    if name in ("", ".", "..") or any(
-        character in name for character in ("/", "\\", "\x00", "?")
+    if (
+        name in ("", ".", "..")
+        or any(character in name for character in ("/", "\x00", "?"))
+        or (os.sep == "\\" and "\\" in name)
     ):
         raise CliError("The native server returned an unsafe entry name")
     return name
+
+
+class _DirectoryListError(CliError):
+    def __init__(self, directory, status):
+        self.path = directory
+        message = str(getattr(status, "message", "")).casefold()
+        self.permission_denied = any(
+            phrase in message for phrase in ("permission denied", "not authorized")
+        )
+        raw_code = getattr(status, "code", None)
+        code = raw_code if isinstance(raw_code, int) else "unknown"
+        detail = "permission denied" if self.permission_denied else f"error ({code})"
+        super().__init__(
+            f"Native XRootD directory list failed for {directory}: {detail}"
+        )
 
 
 def _list_directory_entries(client, server, directory):
@@ -781,7 +803,8 @@ def _list_directory_entries(client, server, directory):
     status, listing = filesystem.dirlist(
         directory, client.flags.DirListFlags.STAT
     )
-    _check_status(status, "directory list")
+    if not getattr(status, "ok", False):
+        raise _DirectoryListError(directory, status)
     entries = []
     for entry in listing:
         name = _checked_native_entry_name(entry.name)
@@ -792,7 +815,7 @@ def _list_directory_entries(client, server, directory):
     return entries
 
 
-def _walk_directory(client, server, remote_path, *, jobs):
+def _walk_directory(client, server, remote_path, *, jobs, on_unreadable=None):
     """Walk with bounded directory-listing concurrency and named workers."""
     if not 1 <= jobs <= 32:
         raise CliError("The native directory worker count must be between 1 and 32")
@@ -808,8 +831,15 @@ def _walk_directory(client, server, remote_path, *, jobs):
         while pending:
             ready, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in ready:
-                pending.pop(future)
-                for parent, name, size, is_directory in future.result():
+                directory = pending.pop(future)
+                try:
+                    entries = future.result()
+                except _DirectoryListError as error:
+                    if on_unreadable is None or not error.permission_denied:
+                        raise
+                    on_unreadable(directory)
+                    continue
+                for parent, name, size, is_directory in entries:
                     yield parent, name, size, is_directory
                     if is_directory:
                         child = f"{parent.rstrip('/')}/{name}"

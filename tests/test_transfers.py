@@ -456,7 +456,10 @@ class TransferTests(unittest.TestCase):
             )
         pool.assert_called_once_with(max_workers=3, thread_name_prefix="nersc-scan")
 
-        for name in ("../escape", "nested/name", "nested\\name", "unsafe\x00name"):
+        unsafe_names = ["../escape", "nested/name", "unsafe\x00name"]
+        if os.sep == "\\":
+            unsafe_names.append("nested\\name")
+        for name in unsafe_names:
             with self.subTest(name=name):
                 client.listings["/tree"] = [
                     SimpleNamespace(name=name,
@@ -524,6 +527,62 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(result.size_bytes, 12)
         self.assertEqual(result.file_count, 2)
         self.assertFalse(result.complete)
+
+    @unittest.skipIf(os.sep == "\\", "Backslash is a separator on Windows")
+    def test_posix_backslash_names_are_safe_for_du_and_download(self):
+        client = FakeXRootDTreeClient()
+        name = r"input\x2fby-path"
+        file_info = client.listings["/tree"][2].statinfo
+        client.listings["/tree"].append(
+            SimpleNamespace(name=name, statinfo=file_info)
+        )
+        client.contents[f"/tree/{name}"] = b"literal"
+        usage = native_du("/tree", self.token_file, client_module=client)
+        self.assertEqual(usage.size_bytes, 36)
+        self.assertEqual(usage.file_count, 3)
+        self.assertTrue(usage.complete)
+
+        destination = Path(self.temporary.name) / "posix-names"
+        native_download(
+            "/tree", destination, self.token_file,
+            recursive=True, jobs=2, client_module=client,
+        )
+        self.assertEqual(
+            (destination / "tree" / name).read_bytes(), b"literal"
+        )
+
+    def test_native_du_reports_unreadable_directories_and_keeps_scanning(self):
+        client = FakeXRootDTreeClient()
+        directory = SimpleNamespace(**vars(client.info))
+        locked = "/tree/locked"
+        client.listings["/tree"].append(
+            SimpleNamespace(name="locked", statinfo=directory)
+        )
+        original_dirlist = client.dirlist
+
+        def dirlist(path, flags=0):
+            if path == locked:
+                return SimpleNamespace(
+                    ok=False, code=400,
+                    message="[ERROR] permission denied; synthetic-canary",
+                ), None
+            return original_dirlist(path, flags)
+
+        client.dirlist = client.filesystem.dirlist = dirlist
+        result = native_du("/tree", self.token_file, jobs=2, client_module=client)
+        self.assertEqual(result.size_bytes, 24)
+        self.assertEqual(result.file_count, 2)
+        self.assertEqual(result.directory_count, 4)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.unreadable_directories, (locked,))
+
+        with self.assertRaisesRegex(CliError, "permission denied") as caught:
+            native_download(
+                "/tree", Path(self.temporary.name) / "partial", self.token_file,
+                recursive=True, client_module=client,
+            )
+        self.assertIn(locked, str(caught.exception))
+        self.assertNotIn("synthetic-canary", str(caught.exception))
 
     def test_native_upload_streams_and_defaults_to_exclusive_create(self):
         client = FakeXRootDClient()

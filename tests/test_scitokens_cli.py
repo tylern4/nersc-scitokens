@@ -299,6 +299,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(self.stream.getvalue()), {
             "path": usage.path, "size_bytes": 123, "file_count": 2,
             "directory_count": 3, "complete": False,
+            "unreadable_directories": [],
         })
 
     def test_progress_switches_from_scan_to_bytes_and_files(self):
