@@ -1,5 +1,8 @@
 import io
 from pathlib import Path
+import subprocess
+import sys
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +14,26 @@ from scitokens_cli.transfers import ThroughputResult, TransferResult
 
 
 class CliTests(unittest.TestCase):
+    def test_console_entry_point_matches_repository_name(self):
+        project_file = Path(__file__).parents[1] / "pyproject.toml"
+        with project_file.open("rb") as stream:
+            scripts = tomllib.load(stream)["project"]["scripts"]
+        self.assertEqual(
+            scripts, {"nersc-scitokens": "scitokens_cli.cli:cli"}
+        )
+
+    def test_module_invocation_uses_repository_command_name(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "scitokens_cli", "--help"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertTrue(
+            result.stdout.startswith("Usage: nersc-scitokens "),
+            result.stdout,
+        )
+
     def setUp(self):
         self.stream = io.StringIO()
         self.console = Console(

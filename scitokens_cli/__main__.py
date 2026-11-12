@@ -1,3 +1,3 @@
 from .cli import cli
 
-cli(prog_name="scitokens")
+cli(prog_name="nersc-scitokens")

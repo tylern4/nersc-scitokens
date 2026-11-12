@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.scripts]
-scitokens-cli = "scitokens_cli.cli:cli"
+nersc-scitokens = "scitokens_cli.cli:cli"
 
 [project.optional-dependencies]
 xrootd = ["xrootd==6.2.1"]

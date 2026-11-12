@@ -1,6 +1,6 @@
 # NERSC SciTokens CLI
 
-`scitokens-cli` obtains and verifies tokens from the NERSC SciTokens issuer and tests access to NERSC storage through XRootD.
+`nersc-scitokens` obtains and verifies tokens from the NERSC SciTokens issuer and tests access to NERSC storage through XRootD.
 
 The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are never printed by the CLI. New tokens are saved with mode `0600` at `~/.xrootd/nersc/token` by default.
 
@@ -10,7 +10,7 @@ Python 3.11 or newer is required. Install with [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv tool install git+https://github.com/tylern4/nersc-scitokens.git
-scitokens-cli --help
+nersc-scitokens --help
 ```
 
 To update to the latest commit:
@@ -33,7 +33,7 @@ chmod 700 ~/.xrootd/nersc
 Run the interactive NERSC/Globus login:
 
 ```sh
-scitokens-cli token issue
+nersc-scitokens token issue
 ```
 
 The command opens a browser, completes the OAuth callback on your local machine, verifies the returned token, and prints selected claims rather than the token itself. Confirm that `nersc_username` is your NERSC login. Public-client tokens expire after one hour; run the command again to get a fresh token.
@@ -41,7 +41,7 @@ The command opens a browser, completes the OAuth callback on your local machine,
 Check the token again while it remains valid:
 
 ```sh
-scitokens-cli token verify
+nersc-scitokens token verify
 ```
 
 This verifies the signed JWT locally using the issuer's public JWKS. It checks the signature, issuer, audience, expiry, storage scopes, and NERSC username. It does not call an introspection endpoint, so it cannot detect out-of-band revocation before the token expires.
@@ -53,14 +53,14 @@ Use `--token-file PATH` or `TOKEN_FILE` to store the token somewhere else. Use `
 Choose a directory where your NERSC account has write permission. This command creates a small file, reads it back, overwrites it, and deletes it:
 
 ```sh
-scitokens-cli xrootd http \
+nersc-scitokens xrootd http \
   "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER"
 ```
 
 To measure a larger single-stream transfer:
 
 ```sh
-scitokens-cli xrootd throughput \
+nersc-scitokens xrootd throughput \
   "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER" \
   --size-gib 10
 ```
@@ -78,7 +78,7 @@ uv tool install --force 'nersc-scitokens[xrootd] @ git+https://github.com/tylern
 Then run:
 
 ```sh
-scitokens-cli xrootd native "/global/cfs/cdirs/das/$USER"
+nersc-scitokens xrootd native "/global/cfs/cdirs/das/$USER"
 ```
 
 Native mode uses `roots://dtn14.nersc.gov` by default. Add `--keep` to retain the test file for an ownership check, then delete it after confirming that it belongs to your NERSC account rather than the `xrootd` service account.
@@ -86,11 +86,11 @@ Native mode uses `roots://dtn14.nersc.gov` by default. Add `--keep` to retain th
 ## Command reference
 
 ```text
-scitokens-cli token issue
-scitokens-cli token verify
-scitokens-cli xrootd http URL
-scitokens-cli xrootd throughput URL [--size-gib N]
-scitokens-cli xrootd native PATH [--keep]
+nersc-scitokens token issue
+nersc-scitokens token verify
+nersc-scitokens xrootd http URL
+nersc-scitokens xrootd throughput URL [--size-gib N]
+nersc-scitokens xrootd native PATH [--keep]
 ```
 
 All commands accept `--help`. Token issuer and transfer CA certificates can be overridden with the options shown there; do not disable TLS verification.

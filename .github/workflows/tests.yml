@@ -18,6 +18,6 @@ jobs:
       - name: Install the package
         run: uv sync --frozen
       - name: Check the console entry point
-        run: uv run --frozen scitokens-cli --help
+        run: uv run --frozen nersc-scitokens --help
       - name: Run unit tests
         run: uv run --frozen python -m unittest discover -s tests -v

@@ -235,7 +235,7 @@ def main(argv: Sequence[str] | None = None, *, console=None):
     """Invoke Click without process exits for direct tests and Python callers."""
     result = cli.main(
         args=argv,
-        prog_name="scitokens",
+        prog_name="nersc-scitokens",
         standalone_mode=False,
         obj=console or Console(),
     )
