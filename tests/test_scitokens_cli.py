@@ -1,16 +1,24 @@
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from rich.console import Console
 
-from scitokens_cli.cli import main
+from scitokens_cli.cli import DownloadProgress, main
+from scitokens_cli.config import DEFAULT_NATIVE_SERVER
 from scitokens_cli.tokens import IssuedToken, VerificationResult
-from scitokens_cli.transfers import ThroughputResult, TransferResult
+from scitokens_cli.transfers import (
+    NativeCopyResult,
+    NativeListing,
+    NativeStat,
+    ThroughputResult,
+    TransferResult,
+)
 
 
 class CliTests(unittest.TestCase):
@@ -129,9 +137,170 @@ class CliTests(unittest.TestCase):
             ], console=self.console)
         self.assertEqual(status, 0)
         transfer.assert_called_once_with(
-            "root://server.invalid", "/synthetic", Path("synthetic-token"), keep=True
+            "/synthetic", Path("synthetic-token"),
+            server="root://server.invalid", keep=True,
         )
         self.assertIn("ownership check", self.stream.getvalue())
+
+    def test_native_list_and_stat_use_dtn14_and_show_posix_metadata(self):
+        info = NativeStat(
+            path="synthetic-file", size=12, mode="rw-------",
+            owner="synthetic-user", group="synthetic-group", mtime=0, ctime=0,
+        )
+        with (
+            patch("scitokens_cli.cli.native_list", return_value=NativeListing(
+                "/synthetic", (info,)
+            )) as list_files,
+        ):
+            status = main([
+                "xrootd", "ls", "/synthetic", "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        list_files.assert_called_once_with(
+            "/synthetic", Path("synthetic-token"), server=DEFAULT_NATIVE_SERVER,
+        )
+        output = self.stream.getvalue()
+        self.assertIn("synthetic-user", output)
+        self.assertIn("synthetic-group", output)
+        self.assertIn("1970-01-01", output)
+
+        self.stream.seek(0)
+        self.stream.truncate()
+        with patch("scitokens_cli.cli.native_stat", return_value=info) as stat:
+            status = main([
+                "xrootd", "stat", "/synthetic/file",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        stat.assert_called_once_with(
+            "/synthetic/file", Path("synthetic-token"), server=DEFAULT_NATIVE_SERVER,
+        )
+        self.assertIn("synthetic-user", self.stream.getvalue())
+
+    def test_native_upload_download_and_management_commands(self):
+        copied = NativeCopyResult(
+            f"{DEFAULT_NATIVE_SERVER}//synthetic/file", Path("local-file"), 12,
+        )
+        with patch("scitokens_cli.cli.native_upload", return_value=copied) as upload:
+            status = main([
+                "xrootd", "upload", "local-file", "/synthetic/file",
+                "--force", "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        upload.assert_called_once_with(
+            Path("local-file"), "/synthetic/file", Path("synthetic-token"),
+            server=DEFAULT_NATIVE_SERVER, force=True,
+        )
+        self.assertIn("Uploaded 12 bytes", self.stream.getvalue())
+
+        with patch("scitokens_cli.cli.native_download", return_value=copied) as download:
+            status = main([
+                "xrootd", "download", "/synthetic/file",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        download.assert_called_once_with(
+            "/synthetic/file", None, Path("synthetic-token"),
+            server=DEFAULT_NATIVE_SERVER, force=False, recursive=False,
+            jobs=4, progress=ANY,
+        )
+
+        with patch("scitokens_cli.cli.native_download", return_value=copied) as download:
+            status = main([
+                "xrootd", "download", "/synthetic/directory", ".", "--recursive",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        download.assert_called_once_with(
+            "/synthetic/directory", Path("."), Path("synthetic-token"),
+            server=DEFAULT_NATIVE_SERVER, force=False, recursive=True,
+            jobs=4, progress=ANY,
+        )
+
+        with patch("scitokens_cli.cli.native_rm", return_value=copied.location) as remove:
+            status = main([
+                "xrootd", "rm", "/synthetic/empty", "--directory",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        remove.assert_called_once_with(
+            "/synthetic/empty", Path("synthetic-token"),
+            server=DEFAULT_NATIVE_SERVER, directory=True,
+        )
+
+        with patch("scitokens_cli.cli.native_mkdir", return_value=copied.location) as mkdir:
+            status = main([
+                "xrootd", "mkdir", "/synthetic/new/path", "--parents",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        mkdir.assert_called_once_with(
+            "/synthetic/new/path", Path("synthetic-token"),
+            server=DEFAULT_NATIVE_SERVER, parents=True,
+        )
+
+    def test_native_json_matches_file_ls_and_stat(self):
+        info = NativeStat(
+            path="/synthetic/file.root", size=12, mode="rw-------",
+            owner="synthetic-user", group="synthetic-group", mtime=123, ctime=124,
+        )
+        outputs = []
+        for command, function_name, value in (
+            ("ls", "native_list", NativeListing(info.path, (info,))),
+            ("stat", "native_stat", info),
+        ):
+            with patch(f"scitokens_cli.cli.{function_name}", return_value=value):
+                status = main([
+                    "xrootd", command, info.path, "--json",
+                    "--token-file", "synthetic-token",
+                ], console=self.console)
+            self.assertEqual(status, 0)
+            outputs.append(json.loads(self.stream.getvalue()))
+            self.stream.seek(0)
+            self.stream.truncate()
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0]["owner"], "synthetic-user")
+        self.assertEqual(outputs[0]["mtime"], 123)
+
+        with patch(
+            "scitokens_cli.cli.native_list",
+            return_value=NativeListing("/synthetic", (info,)),
+        ):
+            status = main([
+                "xrootd", "ls", "/synthetic", "--json",
+                "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        directory = json.loads(self.stream.getvalue())
+        self.assertEqual(directory["path"], "/synthetic")
+        self.assertEqual(directory["entries"], outputs[0:1])
+
+    def test_progress_switches_from_scan_to_bytes_and_files(self):
+        with (
+            patch.object(self.console.file, "isatty", return_value=True),
+            patch("scitokens_cli.cli.tqdm") as progress_bar,
+        ):
+            progress = DownloadProgress(
+                self.console, "/synthetic/directory", enabled=True
+            )
+            progress.begin_scan()
+            progress.scan_entry(12, is_directory=False)
+            progress.scan_entry(4096, is_directory=True)
+            bar = progress_bar.return_value
+            self.assertEqual(bar.unit, " file")
+            self.assertIn(
+                "Scan directory",
+                [call.args[0] for call in bar.set_description.call_args_list],
+            )
+            progress.set_total(12, 1)
+            self.assertEqual(bar.unit, "B")
+            self.assertTrue(bar.unit_scale)
+            bar.reset.assert_called_with(total=12)
+            progress.advance(12)
+            progress.finish_file()
+            progress.close()
+            bar.update.assert_called_with(12)
+            bar.close.assert_called_once_with()
 
     def test_expected_library_error_is_rendered_without_traceback(self):
         from scitokens_cli.config import CliError

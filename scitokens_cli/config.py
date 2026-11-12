@@ -11,6 +11,7 @@ import urllib.request
 DEFAULT_ISSUER = "https://scitokens.nersc.gov/scitokens-server"
 DEFAULT_CLIENT_ID = "nersc-scitokens-cli"
 DEFAULT_AUDIENCE = "https://dtn14.nersc.gov"
+DEFAULT_NATIVE_SERVER = "roots://dtn14.nersc.gov"
 DEFAULT_TOKEN_FILE = Path.home() / ".xrootd" / "nersc" / "token"
 MAX_RESPONSE_BYTES = 1_048_576
 

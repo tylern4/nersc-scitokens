@@ -1,20 +1,39 @@
 """Click arguments and Rich output for issuer and transfer checks."""
 
 from collections.abc import Sequence
+from dataclasses import asdict
+from datetime import datetime, timezone
 from functools import wraps
 import json
 from pathlib import Path
+import threading
 
 import click
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+from tqdm import tqdm
 
 from . import __version__
-from .config import DEFAULT_ISSUER, DEFAULT_TOKEN_FILE, CliError
+from .config import (
+    DEFAULT_ISSUER,
+    DEFAULT_NATIVE_SERVER,
+    DEFAULT_TOKEN_FILE,
+    CliError,
+)
 from .tokens import issue_token, verify_token
-from .transfers import test_http_throughput, test_http_transfer, test_native_transfer
+from .transfers import (
+    native_download,
+    native_list,
+    native_mkdir,
+    native_rm,
+    native_stat,
+    native_upload,
+    test_http_throughput,
+    test_http_transfer,
+    test_native_transfer,
+)
 
 
 def issuer_options(function):
@@ -41,6 +60,17 @@ def token_file_option(function):
         show_default=True,
         help="Read or write the token without printing its value.",
     )(function)
+
+
+def native_options(function):
+    function = click.option(
+        "--server",
+        default=DEFAULT_NATIVE_SERVER,
+        envvar="XROOTD_SERVER_URL",
+        show_default=True,
+        help="Native XRootD server URL.",
+    )(function)
+    return token_file_option(function)
 
 
 def handle_errors(function):
@@ -122,7 +152,7 @@ def verify(console, issuer, ca_file, token_file):
 
 @cli.group()
 def xrootd():
-    """Test an explicitly supplied remote destination."""
+    """Operate native files and test HTTPS or native transfers."""
 
 
 @xrootd.command()
@@ -193,21 +223,242 @@ def throughput(console, url, token_file, size_gib, ca_file):
 
 @xrootd.command()
 @click.argument("path")
-@click.option(
-    "--server",
-    default="roots://dtn14.nersc.gov",
-    envvar="XROOTD_SERVER_URL",
-    show_default=True,
-    help="Native XRootD server URL.",
-)
-@token_file_option
+@native_options
 @click.option("--keep", is_flag=True, help="Retain the file for an ownership check.")
 @click.pass_obj
 @handle_errors
 def native(console, path, server, token_file, keep):
     """Test native XRootD file operations under PATH."""
-    result = test_native_transfer(server, path, token_file, keep=keep)
+    result = test_native_transfer(path, token_file, server=server, keep=keep)
     show_transfer(console, result)
+
+
+@xrootd.command("ls")
+@click.argument("path")
+@native_options
+@click.option("--json", "json_output", is_flag=True, help="Emit JSON.")
+@click.pass_obj
+@handle_errors
+def list_directory(console, path, server, token_file, json_output):
+    """List a directory or show metadata for a non-directory."""
+    result = native_list(path, token_file, server=server)
+    if len(result.entries) == 1 and result.entries[0].path == result.path:
+        show_stat(console, result.entries[0], json_output=json_output)
+    elif json_output:
+        console.print_json(data={
+            "path": result.path,
+            "entries": [asdict(entry) for entry in result.entries],
+        })
+    else:
+        table = Table(title=result.path, box=None)
+        for column in ("Mode", "Size", "Owner", "Group", "Modified (UTC)", "Name"):
+            table.add_column(column)
+        for entry in result.entries:
+            table.add_row(
+                entry.mode,
+                "-" if entry.size is None else str(entry.size),
+                entry.owner,
+                entry.group,
+                format_timestamp(entry.mtime),
+                entry.path,
+            )
+        console.print(table)
+
+
+@xrootd.command("stat")
+@click.argument("path")
+@native_options
+@click.option("--json", "json_output", is_flag=True, help="Emit JSON.")
+@click.pass_obj
+@handle_errors
+def stat_path(console, path, server, token_file, json_output):
+    """Show file metadata and POSIX ownership."""
+    result = native_stat(path, token_file, server=server)
+    show_stat(console, result, json_output=json_output)
+
+
+class DownloadProgress:
+    """Thread-safe byte and file progress shared by recursive workers."""
+
+    def __init__(self, console, path, *, enabled):
+        self._lock = threading.Lock()
+        self._completed = 0
+        self._total_files = 1
+        self._scan_directories = 0
+        self._scan_bytes = 0
+        self._label = Path(path).name
+        interactive = getattr(console.file, "isatty", lambda: False)()
+        self._bar = (
+            tqdm(
+                total=0, desc=self._label, unit="B", unit_scale=True,
+                file=console.file, dynamic_ncols=True,
+                disable=not interactive,
+            )
+            if enabled
+            else None
+        )
+
+    def begin_scan(self):
+        with self._lock:
+            if self._bar is not None:
+                self._bar.reset()
+                self._bar.set_description(f"Scan {self._label}")
+                self._bar.unit = " file"
+                self._bar.unit_scale = False
+
+    def scan_entry(self, size_bytes, *, is_directory):
+        with self._lock:
+            if is_directory:
+                self._scan_directories += 1
+            elif size_bytes is not None:
+                self._scan_bytes += size_bytes
+            if self._bar is not None:
+                self._bar.update(0 if is_directory else 1)
+                self._bar.set_postfix(
+                    dirs=self._scan_directories,
+                    size=tqdm.format_sizeof(self._scan_bytes),
+                    refresh=False,
+                )
+
+    def set_total(self, size_bytes, file_count=1):
+        with self._lock:
+            self._total_files = file_count
+            if self._bar is not None:
+                self._bar.reset(total=size_bytes)
+                self._bar.set_description(self._label)
+                self._bar.unit = "B"
+                self._bar.unit_scale = True
+                if file_count != 1:
+                    self._bar.set_postfix(
+                        files=f"{self._completed}/{file_count}", refresh=False
+                    )
+                self._bar.refresh()
+
+    def advance(self, size_bytes):
+        with self._lock:
+            if self._bar is not None:
+                self._bar.update(size_bytes)
+
+    def finish_file(self):
+        with self._lock:
+            self._completed += 1
+            if self._bar is not None and self._total_files != 1:
+                self._bar.set_postfix(
+                    files=f"{self._completed}/{self._total_files}", refresh=False
+                )
+
+    def close(self):
+        if self._bar is not None:
+            self._bar.close()
+
+
+def show_stat(console, result, *, json_output=False):
+    if json_output:
+        console.print_json(data=asdict(result))
+        return
+    table = Table(title=result.path, box=None)
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    for field, value in (
+        ("size", result.size),
+        ("mode", result.mode),
+        ("owner", result.owner),
+        ("group", result.group),
+        ("modified (UTC)", format_timestamp(result.mtime)),
+        ("changed (UTC)", format_timestamp(result.ctime)),
+    ):
+        table.add_row(field, "-" if value is None else str(value))
+    console.print(table)
+
+
+@xrootd.command("upload")
+@click.argument("local_path", type=click.Path(path_type=Path))
+@click.argument("path")
+@native_options
+@click.option("--force", is_flag=True, help="Replace an existing remote file.")
+@click.pass_obj
+@handle_errors
+def upload_file(console, local_path, path, server, token_file, force):
+    """Stream one local file to an absolute native PATH."""
+    result = native_upload(
+        local_path, path, token_file, server=server, force=force
+    )
+    console.print(Panel(
+        f"Uploaded {result.size_bytes} bytes to {result.location}",
+        title="Upload complete",
+        border_style="green",
+    ))
+
+
+@xrootd.command("download")
+@click.argument("path")
+@click.argument("local_path", type=click.Path(path_type=Path), required=False)
+@native_options
+@click.option("--force", is_flag=True, help="Replace existing local files.")
+@click.option(
+    "--recursive", "-r", is_flag=True,
+    help="Recursively download a directory as NAME beneath LOCAL_PATH.",
+)
+@click.option(
+    "--jobs", type=click.IntRange(1, 32), default=4, show_default=True,
+    help="Concurrent files for a recursive download.",
+)
+@click.option(
+    "--progress/--no-progress", "progress_output", default=True, show_default=True,
+    help="Show progress when output is a terminal.",
+)
+@click.pass_obj
+@handle_errors
+def download_file(
+    console, path, local_path, server, token_file, force, recursive, jobs,
+    progress_output,
+):
+    """Download native PATH to LOCAL_PATH, or its basename in the current directory."""
+    progress = DownloadProgress(console, path, enabled=progress_output)
+    try:
+        result = native_download(
+            path, local_path, token_file, server=server, force=force,
+            recursive=recursive, jobs=jobs, progress=progress,
+        )
+    finally:
+        progress.close()
+    console.print(Panel(
+        f"Downloaded {result.size_bytes} bytes to {result.local_path}",
+        title="Download complete",
+        border_style="green",
+    ))
+
+
+@xrootd.command("rm")
+@click.argument("path")
+@native_options
+@click.option(
+    "--directory", is_flag=True, help="Remove an empty directory instead of a file."
+)
+@click.pass_obj
+@handle_errors
+def remove_path(console, path, server, token_file, directory):
+    """Remove one file or one empty native directory."""
+    location = native_rm(path, token_file, server=server, directory=directory)
+    console.print(f"Removed: {location}")
+
+
+@xrootd.command("mkdir")
+@click.argument("path")
+@native_options
+@click.option("--parents", "-p", is_flag=True, help="Create missing parent directories.")
+@click.pass_obj
+@handle_errors
+def make_directory(console, path, server, token_file, parents):
+    """Create a native directory."""
+    location = native_mkdir(path, token_file, server=server, parents=parents)
+    console.print(f"Created: {location}")
+
+
+def format_timestamp(value):
+    if value is None:
+        return "-"
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
 
 
 def print_claims(console, claims):

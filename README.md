@@ -6,7 +6,7 @@ The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are
 
 ## Install
 
-Python 3.11 or newer is required. Install with [uv](https://docs.astral.sh/uv/):
+Python 3.13 or newer is required, including for the automatic native TLS chain setup. Install with [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv tool install git+https://github.com/tylern4/nersc-scitokens.git
@@ -75,48 +75,11 @@ Native access needs the optional `xrootd` dependency. Install it in an isolated 
 uv tool install --force 'nersc-scitokens[xrootd] @ git+https://github.com/tylern4/nersc-scitokens.git'
 ```
 
-### macOS CA setup for dtn14
+### Automatic CA setup for dtn14
 
-XRootD does not use the macOS system keychain. In addition, dtn14's native TLS service currently sends only its `dtn.nersc.gov` leaf certificate, while its HTTPS service sends the required InCommon intermediate. Supply that public intermediate to the native client without disabling verification.
+No manual CA exports are needed when using the library or CLI without custom CA settings. dtn14's native TLS service currently omits its `dtn.nersc.gov` intermediate certificate, while its HTTPS service supplies it. Before each native operation, the library authenticates the HTTPS endpoint using Python's normal certificate-chain and hostname checks. It writes the CA certificates from that verified chain to a private temporary bundle and configures XRootD to use them. No token material is sent during this step, and the temporary bundle is deleted afterward.
 
-With Homebrew's `ca-certificates` and `openssl` packages installed, extract the intermediate from a verified HTTPS connection and append it to a separate CA bundle:
-
-```sh
-export CA_BUNDLE=/opt/homebrew/etc/ca-certificates/cert.pem
-export CA_WORK="$HOME/.xrootd/nersc/native-tls"
-mkdir -p "$CA_WORK"
-chmod 700 "$CA_WORK"
-
-openssl s_client \
-  -connect dtn14.nersc.gov:1094 \
-  -servername dtn14.nersc.gov \
-  -verify_hostname dtn14.nersc.gov \
-  -verify_return_error -CAfile "$CA_BUNDLE" -showcerts \
-  </dev/null >"$CA_WORK/https-chain.pem" &&
-
-python3 - "$CA_WORK/https-chain.pem" "$CA_BUNDLE" \
-  "$HOME/.xrootd/nersc/native-ca-bundle.pem" <<'PY'
-from pathlib import Path
-import sys
-
-chain, system_bundle, output = map(Path, sys.argv[1:])
-marker = "-----END CERTIFICATE-----"
-certificates = [
-    part + marker + "\n"
-    for part in chain.read_text().split(marker)
-    if "-----BEGIN CERTIFICATE-----" in part
-]
-assert len(certificates) >= 2, "No intermediate certificate in HTTPS chain"
-output.write_text(system_bundle.read_text().rstrip() + "\n" + certificates[1])
-output.chmod(0o600)
-print(f"Prepared {output} from a verified HTTPS chain")
-PY
-
-export X509_CERT_FILE="$HOME/.xrootd/nersc/native-ca-bundle.pem"
-unset X509_CERT_DIR
-```
-
-The `openssl s_client` command fails if the original HTTPS chain cannot be verified. Regenerate the supplemental bundle when dtn14's certificate chain changes. These steps are only a client workaround; the proper server-side fix is for native XRootD to send the same complete chain as HTTPS.
+Explicit `X509_CERT_FILE` or `X509_CERT_DIR` environment settings are left untouched. To use a custom CA bundle, configure both for your XRootD installation; the library does not disable TLS verification. Server-side delivery of a complete native certificate chain remains the proper long-term fix.
 
 ### Run the transfer check
 
@@ -128,6 +91,32 @@ Native mode uses `roots://dtn14.nersc.gov` by default. The command creates a ran
 
 Add `--keep` to retain the file for an ownership check. Confirm that its POSIX owner is your NERSC account rather than the `xrootd` service account, then delete it. XRootD's `FileSystem.stat()` reports `owner`, `group`, and `modeoctstr` when the server provides extended information, so this check does not require SSH to dtn14.
 
+### Native file operations
+
+These commands use the same library-level default server, `roots://dtn14.nersc.gov`, and the default token file at `~/.xrootd/nersc/token`. Supply absolute storage paths; `--server` overrides the native endpoint when needed.
+
+```sh
+work="/global/cfs/cdirs/das/$USER/scitokens-demo"
+nersc-scitokens xrootd mkdir "$work" --parents
+nersc-scitokens xrootd upload local-file.bin "$work/remote-file.bin"
+nersc-scitokens xrootd ls "$work"
+nersc-scitokens xrootd stat "$work/remote-file.bin"
+nersc-scitokens xrootd download "$work/remote-file.bin" downloaded-file.bin
+nersc-scitokens xrootd download /global/cfs/cdirs/nstaff/gsharing/test-share . --recursive --jobs 4
+nersc-scitokens xrootd ls "$work" --json
+nersc-scitokens xrootd stat "$work/remote-file.bin" --json
+nersc-scitokens xrootd rm "$work/remote-file.bin"
+nersc-scitokens xrootd rm "$work" --directory
+```
+
+`ls FILE` shows the same metadata as `stat FILE`. Both metadata commands accept `--json`. Directory listings serialize as an object with `path` and `entries`; individual metadata includes numeric sizes and Unix timestamps.
+
+Uploads stream local files and refuse to replace remote files unless `--force` is given. Forced uploads write and close a unique sibling staging file before renaming it into place. A failed non-forced upload retains its exclusive partial destination and names it in a warning, because automatic deletion could race another writer. Downloads default to the remote basename in the current directory. An existing directory argument has the same effect. Downloads use a private, mode-`0600` temporary file followed by atomic installation and also require `--force` to replace an existing destination.
+
+`download --recursive` copies a directory into `LOCAL_PATH/NAME`, preserving nested directories. It is off by default for directory paths. The scan phase shows files, directories, and known bytes; the transfer phase shows total bytes and completed files. Both appear by default in a terminal. Use `--no-progress` to disable them and `--jobs N` to select 1 through 32 concurrent files, with four as the default. Each file is atomically installed independently. If a recursive transfer fails, already downloaded files and new directories remain, but partial `.part` files from active transfers are removed. Avoid recursively downloading into directories that other local users can modify.
+
+`rm` removes one file; `rm --directory` only removes an empty directory. `mkdir --parents` (`-p`) creates missing parents. There is no recursive deletion.
+
 ## Command reference
 
 ```text
@@ -136,6 +125,12 @@ nersc-scitokens token verify
 nersc-scitokens xrootd http URL
 nersc-scitokens xrootd throughput URL [--size-gib N]
 nersc-scitokens xrootd native PATH [--keep]
+nersc-scitokens xrootd ls PATH [--json]
+nersc-scitokens xrootd stat PATH [--json]
+nersc-scitokens xrootd upload LOCAL_PATH PATH [--force]
+nersc-scitokens xrootd download PATH [LOCAL_PATH] [--recursive] [--jobs N] [--force]
+nersc-scitokens xrootd rm PATH [--directory]
+nersc-scitokens xrootd mkdir PATH [--parents]
 ```
 
 All commands accept `--help`. Token issuer and transfer CA certificates can be overridden with the options shown there; do not disable TLS verification.

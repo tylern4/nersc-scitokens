@@ -3,11 +3,12 @@ name = "nersc-scitokens"
 version = "0.1.0"
 description = "CLI for NERSC SciTokens and XRootD storage access"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     "click==8.5.1",
     "PyJWT[crypto]==2.15.1",
     "rich==14.2.0",
+    "tqdm==4.67.3",
 ]
 
 [project.scripts]

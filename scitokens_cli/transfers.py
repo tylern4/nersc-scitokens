@@ -1,5 +1,6 @@
 """Disposable-file transfer checks using Python HTTP and XRootD clients."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -7,7 +8,13 @@ import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import random
+import socket
+import stat
+import threading
+import ssl
+import tempfile
 import time
+import urllib.parse
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,6 +23,7 @@ import warnings
 
 from .config import (
     CliError,
+    DEFAULT_NATIVE_SERVER,
     build_opener,
     read_token,
     validate_https_directory,
@@ -36,6 +44,31 @@ class ThroughputResult:
     size_bytes: int
     upload_seconds: float
     download_seconds: float
+
+
+@dataclass(frozen=True)
+class NativeStat:
+    path: str
+    size: int | None
+    mode: str
+    owner: str
+    group: str
+    mtime: int | None
+    ctime: int | None
+
+
+@dataclass(frozen=True)
+class NativeListing:
+    path: str
+    entries: tuple[NativeStat, ...]
+
+
+@dataclass(frozen=True)
+class NativeCopyResult:
+    location: str
+    local_path: Path
+    size_bytes: int
+    file_count: int = 1
 
 
 @contextmanager
@@ -224,8 +257,19 @@ def test_http_throughput(
     return ThroughputResult(location, size_bytes, upload_seconds, download_seconds)
 
 
+_NATIVE_ENVIRONMENT_LOCK = threading.RLock()
+
+
 def validate_native_destination(server, directory):
-    parsed = urllib.parse.urlsplit(server)
+    try:
+        parsed = urllib.parse.urlsplit(server)
+        # Access validates a malformed or out-of-range port, even if unused below.
+        parsed.port
+    except ValueError:
+        raise CliError(
+            "The native server must be root[s]://host[:port] without credentials, "
+            "a path, a query, or a fragment"
+        ) from None
     if (
         parsed.scheme not in {"root", "roots"}
         or not parsed.hostname
@@ -240,6 +284,8 @@ def validate_native_destination(server, directory):
             "a path, a query, or a fragment"
         )
     remote = PurePosixPath(directory)
+    if "?" in directory:
+        raise CliError("The native destination cannot contain '?' URL parameters")
     if not remote.is_absolute() or ".." in remote.parts:
         raise CliError("The native destination must be an absolute directory without '..'")
     return server.rstrip("/"), str(remote)
@@ -276,69 +322,532 @@ def _load_xrootd_client():
     return client
 
 
-def test_native_transfer(
+def _native_url(server, remote_path):
+    """Build an XRootD URL with exactly two slashes before an absolute path."""
+    return f"{server}//{remote_path.lstrip('/')}"
+
+
+@contextmanager
+def _temporary_environment(changes):
+    """Apply child-library settings and restore even unset prior values."""
+    previous = {name: os.environ.get(name) for name in changes}
+    try:
+        for name, value in changes.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+@contextmanager
+def _native_tls(
     server,
+    *,
+    environ=None,
+    connection_factory=socket.create_connection,
+    tls_context_factory=ssl.create_default_context,
+):
+    """Add dtn14's verified HTTPS intermediate without trusting its bare leaf."""
+    environ = os.environ if environ is None else environ
+    if environ.get("X509_CERT_FILE") or environ.get("X509_CERT_DIR"):
+        yield None
+        return
+    parsed = urllib.parse.urlsplit(server)
+    default = urllib.parse.urlsplit(DEFAULT_NATIVE_SERVER)
+    if parsed.hostname != default.hostname:
+        yield None
+        return
+    host = default.hostname
+    try:
+        with connection_factory((host, parsed.port or 1094), timeout=10) as connection:
+            with tls_context_factory().wrap_socket(
+                connection, server_hostname=host
+            ) as tls:
+                # These are public certificates, obtained only after Python has
+                # authenticated the chain and hostname. No token is sent here.
+                chain = tls.get_verified_chain()
+    except (OSError, ssl.SSLError) as error:
+        raise CliError(
+            "Cannot prepare dtn14's native TLS trust automatically; "
+            "set X509_CERT_FILE and X509_CERT_DIR explicitly"
+        ) from error
+    if len(chain) < 2:
+        raise CliError("The verified dtn14 HTTPS chain has no CA certificate")
+    pem = "".join(
+        ssl.DER_cert_to_PEM_cert(certificate)
+        for certificate in chain[1:]
+    )
+    with tempfile.TemporaryDirectory(prefix="nersc-native-ca-") as directory:
+        bundle = Path(directory) / "chain.pem"
+        with bundle.open("x", encoding="ascii") as stream:
+            os.chmod(stream.fileno(), 0o600)
+            stream.write(pem)
+        ca_directory = ssl.get_default_verify_paths().capath
+        # Do not catch errors from the native operation inside this yield.
+        yield {
+            "X509_CERT_FILE": str(bundle),
+            # If XRootD's compiled-in CA directory is absent, prefer its
+            # explicitly supplied file over that nonexistent directory.
+            "X509_CERT_DIR": (
+                ca_directory
+                if ca_directory and Path(ca_directory).is_dir()
+                else None
+            ),
+        }
+
+
+@contextmanager
+def _native_client(token_file, server, client_module=None):
+    """Provide an XRootD client with scoped token and verified TLS settings."""
+    with _NATIVE_ENVIRONMENT_LOCK:
+        token_path = str(Path(token_file).expanduser().resolve(strict=True))
+        read_token(Path(token_path))
+        client = client_module or _load_xrootd_client()
+        with _native_tls(server) as tls_environment:
+            with _temporary_environment({
+                "BEARER_TOKEN_FILE": token_path,
+                "BEARER_TOKEN": None,
+                **(tls_environment or {}),
+            }):
+                yield client
+
+
+def _stat_result(path, info):
+    return NativeStat(
+        path=path,
+        size=getattr(info, "size", None),
+        mode=getattr(info, "modeoctstr", "") or "-",
+        owner=getattr(info, "owner", "") or "-",
+        group=getattr(info, "group", "") or "-",
+        mtime=getattr(info, "mtime", None),
+        ctime=getattr(info, "ctime", None),
+    )
+
+
+def native_list(
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    client_module=None,
+):
+    """List a native directory, or return the metadata for a non-directory."""
+    server, remote_path = validate_native_destination(server, path)
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        status, info = filesystem.stat(remote_path)
+        _check_status(status, "stat")
+        if not info.flags & client.flags.StatInfoFlags.IS_DIR:
+            return NativeListing(remote_path, (_stat_result(remote_path, info),))
+        status, listing = filesystem.dirlist(
+            remote_path, client.flags.DirListFlags.STAT
+        )
+        _check_status(status, "list")
+        entries = tuple(sorted(
+            (_stat_result(entry.name, entry.statinfo) for entry in listing),
+            key=lambda entry: entry.path,
+        ))
+    return NativeListing(remote_path, entries)
+
+
+def native_stat(
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    client_module=None,
+):
+    """Return file metadata and POSIX ownership when the server supplies it."""
+    server, remote_path = validate_native_destination(server, path)
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        status, info = filesystem.stat(remote_path)
+        _check_status(status, "stat")
+        result = _stat_result(remote_path, info)
+    return result
+
+
+def native_rm(
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    directory=False,
+    client_module=None,
+):
+    """Remove one file or, when requested, one empty directory."""
+    server, remote_path = validate_native_destination(server, path)
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        operation = filesystem.rmdir if directory else filesystem.rm
+        status, _ = operation(remote_path)
+        _check_status(status, "directory removal" if directory else "removal")
+    return _native_url(server, remote_path)
+
+
+def native_mkdir(
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    parents=False,
+    client_module=None,
+):
+    """Create a native directory, optionally including missing parents."""
+    server, remote_path = validate_native_destination(server, path)
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        flags = client.flags.MkDirFlags.MAKEPATH if parents else 0
+        status, _ = filesystem.mkdir(remote_path, flags=flags)
+        _check_status(status, "directory creation")
+    return _native_url(server, remote_path)
+
+
+def native_upload(
+    local_path,
+    path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    force=False,
+    chunk_size=1024 * 1024,
+    client_module=None,
+    warn=warnings.warn,
+):
+    """Upload one local file without reading it all into memory."""
+    if chunk_size < 1:
+        raise CliError("The native transfer chunk size must be positive")
+    source = Path(local_path).expanduser().resolve(strict=True)
+    server, remote_path = validate_native_destination(server, path)
+    remote_url = _native_url(server, remote_path)
+    with source.open("rb") as local_file:
+        if not stat.S_ISREG(os.fstat(local_file.fileno()).st_mode):
+            raise CliError(f"The upload source is not a regular file: {source}")
+        with _native_client(token_file, server, client_module) as client:
+            filesystem = client.FileSystem(server)
+            staging_path = remote_path
+            if force:
+                parent, _, name = remote_path.rpartition("/")
+                staging_path = (
+                    f"{parent}/.{name}.nersc-upload-{uuid.uuid4().hex}.part"
+                )
+            staging_url = _native_url(server, staging_path)
+            created = False
+            try:
+                remote_file = client.File()
+                _open(
+                    remote_file, staging_url,
+                    client.flags.OpenFlags.NEW | client.flags.OpenFlags.UPDATE,
+                    "upload",
+                )
+                created = True
+                offset = _stream_upload(remote_file, local_file, chunk_size=chunk_size)
+                if force:
+                    status, _ = filesystem.mv(staging_path, remote_path)
+                    _check_status(status, "upload publication")
+                created = False
+            finally:
+                if created and not force:
+                    # NEW guarantees this did not overwrite an existing object.
+                    # After close, deletion could remove another writer's replacement.
+                    # Without conditional delete-by-identity, retain the partial file.
+                    warn(
+                        "Native XRootD upload was not completed. The exclusive "
+                        f"destination was retained for inspection: {staging_url}"
+                    )
+                elif created:
+                    try:
+                        status, _ = filesystem.rm(staging_path)
+                        _check_status(status, "upload cleanup")
+                    except Exception as cleanup_error:
+                        warn(
+                            f"Native XRootD cleanup failed for {staging_url}: "
+                            f"{cleanup_error}"
+                        )
+    return NativeCopyResult(remote_url, source, offset)
+
+
+def _stream_upload(remote_file, local_file, *, chunk_size):
+    """Upload to an exclusive path and check delayed close failures."""
+    try:
+        offset = 0
+        while chunk := local_file.read(chunk_size):
+            status, _ = remote_file.write(chunk, offset=offset)
+            _check_status(status, "upload write")
+            offset += len(chunk)
+        status, _ = remote_file.sync()
+        _check_status(status, "upload sync")
+        status, _ = remote_file.close()
+        _check_status(status, "upload close")
+        remote_file = None
+        return offset
+    finally:
+        if remote_file is not None:
+            try:
+                remote_file.close()
+            except Exception:
+                pass
+
+
+def native_download(
+    path,
+    local_path,
+    token_file,
+    *,
+    server=DEFAULT_NATIVE_SERVER,
+    force=False,
+    recursive=False,
+    jobs=4,
+    progress=None,
+    chunk_size=1024 * 1024,
+    client_module=None,
+):
+    """Download a file or an explicitly recursive directory tree."""
+    if chunk_size < 1:
+        raise CliError("The native transfer chunk size must be positive")
+    server, remote_path = validate_native_destination(server, path)
+    destination = Path(local_path or ".").expanduser()
+    with _native_client(token_file, server, client_module) as client:
+        filesystem = client.FileSystem(server)
+        status, info = filesystem.stat(remote_path)
+        _check_status(status, "stat")
+        is_directory = info.flags & client.flags.StatInfoFlags.IS_DIR
+        if is_directory:
+            if not recursive:
+                raise CliError(
+                    "Remote path is a directory; use --recursive to download it"
+                )
+            name = Path(remote_path).name
+            if not name:
+                raise CliError("A directory download needs a non-root remote path")
+            return _download_directory(
+                client, filesystem, server, remote_path, destination / name,
+                force=force, chunk_size=chunk_size, jobs=jobs, progress=progress,
+            )
+        if destination.is_dir():
+            destination /= Path(remote_path).name
+        if progress is not None:
+            progress.set_total(info.size)
+        return _download_file(
+            client, server, remote_path, destination,
+            force=force, chunk_size=chunk_size, progress=progress,
+        )
+
+
+def _download_file(
+    client, server, remote_path, destination, *, force, chunk_size, progress=None,
+):
+    """Stream one file and atomically install it without trusting partial data."""
+    if os.path.lexists(destination) and not force:
+        raise CliError(f"Local destination exists; use --force to replace it: {destination}")
+    try:
+        parent = destination.parent.resolve(strict=True)
+    except OSError:
+        raise CliError(
+            f"Cannot open local destination directory: {destination.parent}"
+        ) from None
+    destination = parent / destination.name
+    if destination.exists() and not destination.is_file():
+        raise CliError(f"Local destination is not a regular file: {destination}")
+    remote_url = _native_url(server, remote_path)
+    temporary = None
+    installed = False
+    try:
+        offset = 0
+        with client.File() as remote_file:
+            _open(remote_file, remote_url, client.flags.OpenFlags.READ, "download")
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=parent,
+                prefix=f".{destination.name}.",
+                suffix=".part",
+                delete=False,
+            ) as local_file:
+                temporary = Path(local_file.name)
+                while True:
+                    status, chunk = remote_file.read(offset=offset, size=chunk_size)
+                    _check_status(status, "download read")
+                    if not chunk:
+                        break
+                    local_file.write(chunk)
+                    offset += len(chunk)
+                    if progress is not None:
+                        progress.advance(len(chunk))
+                local_file.flush()
+                os.fsync(local_file.fileno())
+        if force:
+            os.replace(temporary, destination)
+        else:
+            try:
+                os.link(temporary, destination)
+            except FileExistsError:
+                raise CliError(
+                    f"Local destination exists; use --force to replace it: {destination}"
+                ) from None
+            installed = True
+            try:
+                temporary.unlink()
+            except OSError:
+                # The destination is already installed; leave a private temp file
+                # rather than reporting an uninstalled download.
+                pass
+        installed = True
+        if progress is not None:
+            progress.finish_file()
+    finally:
+        if temporary is not None and not installed:
+            temporary.unlink(missing_ok=True)
+    return NativeCopyResult(remote_url, destination, offset)
+
+
+def _download_directory(
+    client, filesystem, server, remote_path, destination, *, force, chunk_size,
+    jobs, progress,
+):
+    """Enumerate once, then download files concurrently beneath one local tree."""
+    if not 1 <= jobs <= 32:
+        raise CliError("The native download worker count must be between 1 and 32")
+    destination.mkdir(parents=True, exist_ok=True)
+    if not destination.is_dir() or destination.is_symlink():
+        raise CliError(f"Local destination is not a directory: {destination}")
+    if progress is not None:
+        progress.begin_scan()
+    pending = [(remote_path, destination)]
+    visited = set()
+    downloads = []
+    expected_total = 0
+    unknown_sizes = set()
+    while pending:
+        remote_directory, local_directory = pending.pop()
+        if remote_directory in visited:
+            continue
+        visited.add(remote_directory)
+        status, listing = filesystem.dirlist(
+            remote_directory, client.flags.DirListFlags.STAT
+        )
+        _check_status(status, "directory list")
+        for entry in listing:
+            name = entry.name
+            if name in ("", ".", "..") or "/" in name or "\\" in name:
+                raise CliError("The native server returned an unsafe entry name")
+            child_remote = f"{remote_directory.rstrip('/')}/{name}"
+            child_local = local_directory / name
+            is_directory = entry.statinfo.flags & client.flags.StatInfoFlags.IS_DIR
+            if progress is not None:
+                progress.scan_entry(
+                    entry.statinfo.size, is_directory=bool(is_directory)
+                )
+            if is_directory:
+                if child_local.is_symlink():
+                    raise CliError(
+                        f"Refusing to download through a local symlink: {child_local}"
+                    )
+                child_local.mkdir(exist_ok=True)
+                if not child_local.is_dir():
+                    raise CliError(
+                        f"Local destination is not a directory: {child_local}"
+                    )
+                pending.append((child_remote, child_local))
+            else:
+                downloads.append((child_remote, child_local))
+                if entry.statinfo.size is not None:
+                    expected_total += entry.statinfo.size
+                else:
+                    unknown_sizes.add(child_remote)
+    if progress is not None:
+        progress.set_total(
+            None if unknown_sizes else expected_total, len(downloads)
+        )
+
+    def download(remote_file, local_file):
+        return _download_file(
+            client, server, remote_file, local_file,
+            force=force, chunk_size=chunk_size, progress=progress,
+        )
+
+    if not downloads:
+        # Empty trees still produce the requested directory.
+        return NativeCopyResult(
+            _native_url(server, remote_path), destination.resolve(), 0, file_count=0
+        )
+    with ThreadPoolExecutor(
+        max_workers=min(jobs, len(downloads)), thread_name_prefix="nersc-download"
+    ) as pool:
+        futures = [pool.submit(download, *item) for item in downloads]
+        results = []
+        for future in as_completed(futures):
+            try:
+                results.append(future.result())
+            except BaseException:
+                for remaining in futures:
+                    remaining.cancel()
+                raise
+    return NativeCopyResult(
+        _native_url(server, remote_path), destination.resolve(),
+        sum(result.size_bytes for result in results), file_count=len(results),
+    )
+
+
+def test_native_transfer(
     directory,
     token_file,
     *,
+    server=DEFAULT_NATIVE_SERVER,
     keep=False,
     client_module=None,
     warn=warnings.warn,
 ):
     """Run native create/read/overwrite/delete checks through XRootD.client."""
     server, directory = validate_native_destination(server, directory)
-    Path(token_file).expanduser().resolve(strict=True)
-    read_token(Path(token_file))
-    client = client_module or _load_xrootd_client()
-    flags = client.flags.OpenFlags
     name = f"scitokens-test-{uuid.uuid4().hex}.txt"
     remote_path = f"{directory.rstrip('/')}/{name}"
-    # XRootD requires exactly // before the absolute path, including for //foo.
-    remote_url = f"{server}//{remote_path.lstrip('/')}"
+    remote_url = _native_url(server, remote_path)
     payload = (
         f"SciTokens native test {datetime.now(timezone.utc).isoformat()}\n"
     ).encode()
     operations = []
     created = False
-    filesystem = client.FileSystem(server)
-    token_path = str(Path(token_file).expanduser().resolve())
-    previous_token_file = os.environ.get("BEARER_TOKEN_FILE")
-    os.environ["BEARER_TOKEN_FILE"] = token_path
-    try:
-        with client.File() as remote_file:
-            _open(remote_file, remote_url, flags.NEW | flags.UPDATE, "create")
-            created = True
-            _write(remote_file, payload)
-        operations.append("create")
+    with _native_client(token_file, server, client_module) as client:
+        flags = client.flags.OpenFlags
+        filesystem = client.FileSystem(server)
+        try:
+            with client.File() as remote_file:
+                _open(remote_file, remote_url, flags.NEW | flags.UPDATE, "create")
+                created = True
+                _write(remote_file, payload)
+            operations.append("create")
 
-        with client.File() as remote_file:
-            _open(remote_file, remote_url, flags.READ, "read")
-            status, downloaded = remote_file.read(size=len(payload) + 1)
-            _check_status(status, "read")
-        if downloaded != payload:
-            raise CliError("Native XRootD read returned different content")
-        operations.append("read")
+            with client.File() as remote_file:
+                _open(remote_file, remote_url, flags.READ, "read")
+                status, downloaded = remote_file.read(size=len(payload) + 1)
+                _check_status(status, "read")
+            if downloaded != payload:
+                raise CliError("Native XRootD read returned different content")
+            operations.append("read")
 
-        with client.File() as remote_file:
-            _open(remote_file, remote_url, flags.DELETE | flags.UPDATE, "overwrite")
-            _write(remote_file, b"updated\n")
-        operations.append("overwrite")
+            with client.File() as remote_file:
+                _open(remote_file, remote_url, flags.DELETE | flags.UPDATE, "overwrite")
+                _write(remote_file, b"updated\n")
+            operations.append("overwrite")
 
-        if not keep:
-            status, _ = filesystem.rm(remote_path)
-            _check_status(status, "delete")
-            created = False
-            operations.append("delete")
-    finally:
-        if created and not keep:
-            try:
+            if not keep:
                 status, _ = filesystem.rm(remote_path)
-                _check_status(status, "cleanup")
-            except Exception as cleanup_error:
-                # Keep the original transfer exception primary, but report leftovers.
-                warn(f"Native XRootD cleanup failed for {remote_url}: {cleanup_error}")
-        if previous_token_file is None:
-            os.environ.pop("BEARER_TOKEN_FILE", None)
-        else:
-            os.environ["BEARER_TOKEN_FILE"] = previous_token_file
+                _check_status(status, "delete")
+                created = False
+                operations.append("delete")
+        finally:
+            if created and not keep:
+                try:
+                    status, _ = filesystem.rm(remote_path)
+                    _check_status(status, "cleanup")
+                except Exception as cleanup_error:
+                    # Keep the transfer exception primary, but report leftovers.
+                    warn(f"Native XRootD cleanup failed for {remote_url}: {cleanup_error}")
     return TransferResult("native", remote_url, tuple(operations), retained=keep)

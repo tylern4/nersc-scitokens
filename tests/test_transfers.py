@@ -1,13 +1,24 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 import enum
 import io
 import os
 from pathlib import Path
+import ssl
 from types import SimpleNamespace
 import tempfile
 import unittest
+import urllib.parse
 
-from scitokens_cli.config import CliError
+from scitokens_cli import transfers
+from scitokens_cli.config import CliError, DEFAULT_NATIVE_SERVER
 from scitokens_cli.transfers import (
+    native_download,
+    native_list,
+    native_mkdir,
+    native_rm,
+    native_stat,
+    native_upload,
     test_http_throughput,
     test_http_transfer,
     test_native_transfer,
@@ -62,12 +73,37 @@ class FakeFlags(enum.IntFlag):
 
 class FakeXRootDClient:
     def __init__(self):
-        self.flags = SimpleNamespace(OpenFlags=FakeFlags)
+        self.flags = SimpleNamespace(
+            OpenFlags=FakeFlags,
+            DirListFlags=SimpleNamespace(STAT=1),
+            StatInfoFlags=SimpleNamespace(IS_DIR=1),
+            MkDirFlags=SimpleNamespace(MAKEPATH=1),
+        )
         self.files = []
         self.removed = []
+        self.removed_directories = []
+        self.created_directories = []
+        self.moved = []
+        self.inline_tokens = []
         self.content = b""
         self.token_paths = []
-        self.filesystem = SimpleNamespace(rm=self.rm)
+        self.writes = []
+        self.info = SimpleNamespace(
+            size=12, modeoctstr="rw-------", owner="synthetic-user", flags=0,
+            group="synthetic-group", mtime=123, ctime=124,
+        )
+        self.entries = [
+            SimpleNamespace(name="z-last", statinfo=self.info),
+            SimpleNamespace(name="a-first", statinfo=self.info),
+        ]
+        self.filesystem = SimpleNamespace(
+            rm=self.rm,
+            rmdir=self.rmdir,
+            mkdir=self.mkdir,
+            stat=self.stat,
+            dirlist=self.dirlist,
+            mv=self.mv,
+        )
 
     def FileSystem(self, server):
         self.server = server
@@ -81,6 +117,27 @@ class FakeXRootDClient:
     def rm(self, path):
         self.removed.append(path)
         return SimpleNamespace(ok=True, code=0, message=""), None
+
+    def rmdir(self, path):
+        self.removed_directories.append(path)
+        return SimpleNamespace(ok=True, code=0), None
+
+    def mkdir(self, path, flags=0):
+        self.created_directories.append((path, flags))
+        return SimpleNamespace(ok=True, code=0), None
+
+    def mv(self, source, destination):
+        self.moved.append((source, destination))
+        return SimpleNamespace(ok=True, code=0), None
+
+    def stat(self, path):
+        self.stat_path = path
+        return SimpleNamespace(ok=True, code=0), self.info
+
+    def dirlist(self, path, flags=0):
+        self.list_path = path
+        self.list_flags = flags
+        return SimpleNamespace(ok=True, code=0), self.entries
 
 
 class FakeXRootDFile:
@@ -98,21 +155,79 @@ class FakeXRootDFile:
         self.url = url
         self.flags = flags
         self.owner.token_paths.append(os.environ.get("BEARER_TOKEN_FILE"))
+        self.owner.inline_tokens.append(os.environ.get("BEARER_TOKEN"))
         self.operations.append("open")
         return SimpleNamespace(ok=True, code=0, message=""), None
 
-    def write(self, payload):
-        self.owner.content = payload
+    def write(self, payload, offset=0):
+        if offset == 0:
+            self.owner.content = payload
+        else:
+            self.owner.content = self.owner.content[:offset] + payload
+        self.owner.writes.append((offset, payload))
         self.operations.append("write")
-        return SimpleNamespace(ok=True, code=0, message=""), None
+        return getattr(
+            self.owner, "write_status", SimpleNamespace(ok=True, code=0, message="")
+        ), None
 
     def sync(self):
         self.operations.append("sync")
         return SimpleNamespace(ok=True, code=0, message=""), None
 
-    def read(self, size):
+    def close(self):
+        self.operations.append("close")
+        return getattr(
+            self.owner, "close_status", SimpleNamespace(ok=True, code=0)
+        ), None
+
+    def read(self, offset=0, size=0):
         self.operations.append("read")
-        return SimpleNamespace(ok=True, code=0, message=""), self.owner.content[:size]
+        end = None if size == 0 else offset + size
+        return (
+            SimpleNamespace(ok=True, code=0, message=""),
+            self.owner.content[offset:end],
+        )
+
+
+class FakeXRootDTreeClient(FakeXRootDClient):
+    def __init__(self):
+        super().__init__()
+        file_info = SimpleNamespace(**vars(self.info))
+        directory = SimpleNamespace(**vars(self.info))
+        directory.flags = 1
+        self.info = directory
+        self.contents = {"/tree/child/data.bin": b"nested", "/tree/root.bin": b"root"}
+        self.listings = {
+            "/tree": [
+                SimpleNamespace(name="child", statinfo=directory),
+                SimpleNamespace(name="empty", statinfo=directory),
+                SimpleNamespace(name="root.bin", statinfo=file_info),
+            ],
+            "/tree/child": [
+                SimpleNamespace(name="data.bin", statinfo=file_info),
+            ],
+            "/tree/empty": [],
+        }
+
+    def dirlist(self, path, flags=0):
+        self.list_path = path
+        return SimpleNamespace(ok=True, code=0), self.listings[path]
+
+    def File(self):
+        file = FakeXRootDTreeFile(self)
+        self.files.append(file)
+        return file
+
+
+class FakeXRootDTreeFile(FakeXRootDFile):
+    def open(self, url, flags):
+        path = "/" + urllib.parse.urlsplit(url).path.lstrip("/")
+        self.content = self.owner.contents[path]
+        return super().open(url, flags)
+
+    def read(self, offset=0, size=0):
+        end = None if size == 0 else offset + size
+        return SimpleNamespace(ok=True, code=0), self.content[offset:end]
 
 
 class TransferTests(unittest.TestCase):
@@ -120,8 +235,17 @@ class TransferTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.token_file = Path(self.temporary.name) / "token"
         self.token_file.write_text("synthetic-token-value\n", encoding="ascii")
+        self.native_tls = unittest.mock.patch(
+            "scitokens_cli.transfers._native_tls",
+            return_value=unittest.mock.MagicMock(
+                __enter__=unittest.mock.Mock(return_value={}),
+                __exit__=unittest.mock.Mock(return_value=None),
+            ),
+        )
+        self.native_tls.start()
 
     def tearDown(self):
+        self.native_tls.stop()
         self.temporary.cleanup()
 
     def test_http_create_read_overwrite_delete_uses_bearer_header(self):
@@ -206,13 +330,15 @@ class TransferTests(unittest.TestCase):
 
     def test_native_uses_official_client_objects_and_restores_environment(self):
         client = FakeXRootDClient()
-        with unittest.mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": "previous"}, clear=False):
+        with unittest.mock.patch.dict(os.environ, {"BEARER_TOKEN_FILE": "previous", "BEARER_TOKEN": "stale"}, clear=False):
             result = test_native_transfer(
-                "root://server.invalid", "/synthetic", self.token_file,
+                "/synthetic", self.token_file, server="root://server.invalid",
                 client_module=client,
             )
             self.assertEqual(os.environ["BEARER_TOKEN_FILE"], "previous")
+            self.assertEqual(os.environ["BEARER_TOKEN"], "stale")
         self.assertEqual(client.token_paths, [str(self.token_file.resolve())] * 3)
+        self.assertEqual(client.inline_tokens, [None] * 3)
         self.assertEqual(result.operations, ("create", "read", "overwrite", "delete"))
         self.assertFalse(result.retained)
         self.assertEqual(client.server, "root://server.invalid")
@@ -233,7 +359,7 @@ class TransferTests(unittest.TestCase):
     def test_native_normalizes_double_leading_slash_only_in_url(self):
         client = FakeXRootDClient()
         result = test_native_transfer(
-            "roots://server.invalid:1094", "//synthetic", self.token_file,
+            "//synthetic", self.token_file, server="roots://server.invalid:1094",
             client_module=client,
         )
         self.assertTrue(
@@ -251,7 +377,7 @@ class TransferTests(unittest.TestCase):
     def test_native_keep_skips_delete(self):
         client = FakeXRootDClient()
         result = test_native_transfer(
-            "roots://server.invalid:1094", "/synthetic", self.token_file,
+            "/synthetic", self.token_file, server="roots://server.invalid:1094",
             keep=True, client_module=client,
         )
         self.assertTrue(result.retained)
@@ -270,19 +396,348 @@ class TransferTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(CliError, "different content"):
                 test_native_transfer(
-                    "root://server.invalid", "/synthetic", self.token_file,
+                    "/synthetic", self.token_file, server="root://server.invalid",
                     client_module=client, warn=warning,
                 )
         warning.assert_called_once()
         self.assertIn("cleanup failed", warning.call_args.args[0])
         self.assertNotIn("server controlled", warning.call_args.args[0])
 
+    def test_native_list_and_stat_default_to_dtn14(self):
+        client = FakeXRootDClient()
+        client.info.flags = 1
+        listing = native_list(
+            "/synthetic", self.token_file, client_module=client
+        )
+        self.assertEqual(client.server, DEFAULT_NATIVE_SERVER)
+        self.assertEqual(client.list_path, "/synthetic")
+        self.assertEqual(client.list_flags, 1)
+        self.assertEqual(
+            [entry.path for entry in listing.entries], ["a-first", "z-last"]
+        )
+        self.assertEqual(listing.entries[0].owner, "synthetic-user")
+        self.assertEqual(listing.entries[0].mode, "rw-------")
+
+        result = native_stat(
+            "/synthetic/file", self.token_file, client_module=client
+        )
+        self.assertEqual(result.path, "/synthetic/file")
+        self.assertEqual(result.size, 12)
+        self.assertEqual(result.group, "synthetic-group")
+        self.assertEqual(result.mtime, 123)
+        self.assertEqual(result.ctime, 124)
+
+    def test_native_upload_streams_and_defaults_to_exclusive_create(self):
+        client = FakeXRootDClient()
+        source = Path(self.temporary.name) / "source.bin"
+        source.write_bytes(b"abcdefghij")
+        result = native_upload(
+            source, "/synthetic/upload.bin", self.token_file,
+            chunk_size=3, client_module=client,
+        )
+        self.assertEqual(result.size_bytes, 10)
+        self.assertEqual(result.local_path, source.resolve())
+        self.assertTrue(
+            result.location.startswith(f"{DEFAULT_NATIVE_SERVER}//synthetic/")
+        )
+        self.assertEqual(client.content, b"abcdefghij")
+        self.assertEqual(client.writes[-1][0], 9)
+        self.assertEqual(client.files[0].flags, FakeFlags.NEW | FakeFlags.UPDATE)
+        self.assertEqual(client.removed, [])
+
+    def test_native_upload_force_replaces_and_download_is_atomic(self):
+        client = FakeXRootDClient()
+        source = Path(self.temporary.name) / "source.bin"
+        source.write_bytes(b"replacement")
+        native_upload(
+            source, "/synthetic/upload.bin", self.token_file,
+            force=True, client_module=client,
+        )
+        self.assertEqual(
+            client.files[0].flags, FakeFlags.NEW | FakeFlags.UPDATE
+        )
+        self.assertIn(".nersc-upload-", client.files[0].url)
+        self.assertNotIn("://", client.moved[0][0])
+        self.assertIn(".nersc-upload-", client.moved[0][0])
+        self.assertEqual(client.moved[0][1], "/synthetic/upload.bin")
+        self.assertNotIn("/synthetic/upload.bin", client.removed)
+
+        client.content = b"download-content"
+        destination = Path(self.temporary.name) / "nested" / "result.bin"
+        destination.parent.mkdir()
+        result = native_download(
+            "/synthetic/source.bin", destination, self.token_file,
+            chunk_size=5, client_module=client,
+        )
+        self.assertEqual(destination.read_bytes(), b"download-content")
+        self.assertEqual(result.size_bytes, 16)
+        self.assertEqual(result.local_path, destination.resolve())
+        self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(destination.parent.glob("*.part")), [])
+
+    def test_failed_forced_upload_only_removes_its_staging_file(self):
+        client = FakeXRootDClient()
+        client.close_status = SimpleNamespace(ok=False, code=999)
+        source = Path(self.temporary.name) / "source.bin"
+        source.write_bytes(b"new contents")
+        with self.assertRaisesRegex(CliError, "upload close"):
+            native_upload(
+                source, "/synthetic/existing.bin", self.token_file,
+                force=True, client_module=client,
+            )
+        self.assertEqual(client.moved, [])
+        self.assertNotEqual(
+            client.files[0].flags, FakeFlags.DELETE | FakeFlags.UPDATE
+        )
+        self.assertEqual(len(client.removed), 1)
+        self.assertIn(".nersc-upload-", client.removed[0])
+        self.assertNotEqual(client.removed[0], "/synthetic/existing.bin")
+
+    def test_failed_exclusive_upload_retains_and_reports_its_partial_path(self):
+        client = FakeXRootDClient()
+        client.write_status = SimpleNamespace(ok=False, code=999, message="")
+        source = Path(self.temporary.name) / "source.bin"
+        source.write_bytes(b"synthetic upload")
+        warning = unittest.mock.Mock()
+        with self.assertRaisesRegex(CliError, "upload write"):
+            native_upload(
+                source, "/synthetic/exclusive.bin", self.token_file,
+                client_module=client, warn=warning,
+            )
+        self.assertEqual(client.removed, [])
+        self.assertIn("retained for inspection", warning.call_args.args[0])
+        self.assertTrue(warning.call_args.args[0].endswith("//synthetic/exclusive.bin"))
+
+    def test_native_url_parameter_paths_are_rejected_before_client_use(self):
+        client = FakeXRootDClient()
+        with self.assertRaisesRegex(CliError, "URL parameters"):
+            native_download(
+                "/synthetic/file?unexpected=1", "ignored", self.token_file,
+                client_module=client,
+            )
+        self.assertFalse(hasattr(client, "server"))
+
+    def test_native_list_file_behaves_like_stat(self):
+        client = FakeXRootDClient()
+        listing = native_list(
+            "/synthetic/file.root", self.token_file, client_module=client
+        )
+        stat = native_stat(
+            "/synthetic/file.root", self.token_file, client_module=client
+        )
+        self.assertEqual(listing.path, "/synthetic/file.root")
+        self.assertEqual(listing.entries, (stat,))
+        self.assertFalse(hasattr(client, "list_path"))
+
+    def test_native_download_refuses_existing_destination_before_remote_open(self):
+        client = FakeXRootDClient()
+        destination = Path(self.temporary.name) / "existing.bin"
+        destination.write_bytes(b"keep me")
+        with self.assertRaisesRegex(CliError, "use --force"):
+            native_download(
+                "/synthetic/source.bin", destination, self.token_file,
+                client_module=client,
+            )
+        self.assertEqual(destination.read_bytes(), b"keep me")
+        self.assertEqual(client.files, [])
+
+    def test_native_download_defaults_to_remote_basename_in_directory(self):
+        client = FakeXRootDClient()
+        client.content = b"synthetic-download"
+        with chdir(self.temporary.name):
+            result = native_download(
+                "/synthetic/file.root", None, self.token_file,
+                client_module=client,
+            )
+            destination = Path("file.root")
+            self.assertEqual(destination.read_bytes(), b"synthetic-download")
+            self.assertEqual(result.local_path.name, "file.root")
+            with self.assertRaisesRegex(CliError, "use --force"):
+                native_download(
+                    "/synthetic/file.root", ".", self.token_file,
+                    client_module=client,
+                )
+
+    def test_native_recursive_download_requires_directory_flag_and_mirrors_tree(self):
+        client = FakeXRootDTreeClient()
+        destination = Path(self.temporary.name) / "downloads"
+        destination.mkdir()
+        with self.assertRaisesRegex(CliError, "--recursive"):
+            native_download(
+                "/tree", destination, self.token_file, client_module=client,
+            )
+        progress = unittest.mock.Mock()
+        with unittest.mock.patch(
+            "scitokens_cli.transfers.ThreadPoolExecutor", wraps=ThreadPoolExecutor
+        ) as pool:
+            result = native_download(
+                "/tree", destination, self.token_file,
+                recursive=True, jobs=2, progress=progress, client_module=client,
+            )
+        pool.assert_called_once_with(
+            max_workers=2, thread_name_prefix="nersc-download"
+        )
+        progress.begin_scan.assert_called_once_with()
+        self.assertEqual(progress.scan_entry.call_count, 4)
+        progress.set_total.assert_called_once_with(24, 2)
+        self.assertEqual(
+            sum(call.args[0] for call in progress.advance.call_args_list), 10
+        )
+        self.assertEqual(progress.finish_file.call_count, 2)
+        self.assertEqual((result.size_bytes, result.file_count), (10, 2))
+        self.assertEqual(
+            (destination / "tree" / "root.bin").read_bytes(), b"root"
+        )
+        self.assertEqual(
+            (destination / "tree" / "child" / "data.bin").read_bytes(), b"nested"
+        )
+        self.assertTrue((destination / "tree" / "empty").is_dir())
+        self.assertEqual(list(destination.rglob("*.part")), [])
+
+    def test_native_recursive_download_rejects_unsafe_entry_name(self):
+        client = FakeXRootDTreeClient()
+        client.listings["/tree"] = [
+            SimpleNamespace(name="../escape", statinfo=client.info),
+        ]
+        with self.assertRaisesRegex(CliError, "unsafe entry name"):
+            native_download(
+                "/tree", self.temporary.name, self.token_file,
+                recursive=True, client_module=client,
+            )
+        self.assertEqual(client.files, [])
+        self.assertFalse((Path(self.temporary.name).parent / "escape").exists())
+
+    def test_native_remove_and_mkdir_do_not_open_files(self):
+        client = FakeXRootDClient()
+        location = native_rm(
+            "/synthetic/old", self.token_file, client_module=client
+        )
+        self.assertTrue(location.endswith("//synthetic/old"))
+        self.assertEqual(client.removed, ["/synthetic/old"])
+
+        native_rm(
+            "/synthetic/empty", self.token_file, directory=True,
+            client_module=client,
+        )
+        self.assertEqual(client.removed_directories, ["/synthetic/empty"])
+
+        native_mkdir(
+            "/synthetic/new/child", self.token_file, parents=True,
+            client_module=client,
+        )
+        self.assertEqual(client.created_directories, [("/synthetic/new/child", 1)])
+        self.assertEqual(client.files, [])
+
+    def test_native_rejects_malformed_server_authority_before_client_use(self):
+        for server in (
+            "roots://dtn14.nersc.gov:not-a-port",
+            "roots://dtn14.nersc.gov:65536",
+            "roots://[::1",
+        ):
+            with self.subTest(server=server):
+                with self.assertRaisesRegex(CliError, "native server"):
+                    transfers.validate_native_destination(server, "/synthetic")
+
     def test_native_rejects_path_traversal_before_loading_client(self):
         with self.assertRaisesRegex(CliError, "absolute directory"):
             test_native_transfer(
-                "root://server.invalid", "/synthetic/../other", self.token_file,
+                "/synthetic/../other", self.token_file, server="root://server.invalid",
                 client_module=FakeXRootDClient(),
             )
+
+
+class NativeTlsTests(unittest.TestCase):
+    def test_dtn14_uses_verified_chain_and_restores_environment(self):
+        class Tls:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def get_verified_chain(self):
+                return b"public-certificate-bytes", b"public-ca-bytes"
+
+        context = unittest.mock.Mock()
+        context.wrap_socket.return_value = Tls()
+        connection_factory = unittest.mock.Mock(return_value=FakeResponse())
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            with transfers._native_tls(
+                DEFAULT_NATIVE_SERVER,
+                connection_factory=connection_factory,
+                tls_context_factory=unittest.mock.Mock(return_value=context),
+            ) as trust:
+                with transfers._temporary_environment(trust):
+                    bundle = Path(os.environ["X509_CERT_FILE"])
+                    self.assertEqual(
+                        bundle.read_text(),
+                        ssl.DER_cert_to_PEM_cert(b"public-ca-bytes"),
+                    )
+                    self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
+                    self.assertIn("X509_CERT_DIR", os.environ)
+            self.assertNotIn("X509_CERT_FILE", os.environ)
+            self.assertFalse(bundle.exists())
+        connection_factory.assert_called_once_with(
+            ("dtn14.nersc.gov", 1094), timeout=10
+        )
+        self.assertEqual(
+            context.wrap_socket.call_args.kwargs["server_hostname"],
+            "dtn14.nersc.gov",
+        )
+
+    def test_operation_errors_are_not_misreported_as_tls_errors(self):
+        class Tls(FakeResponse):
+            def get_verified_chain(self):
+                return b"leaf", b"ca"
+
+        context = unittest.mock.Mock()
+        context.wrap_socket.return_value = Tls()
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(FileNotFoundError, "local operation"):
+                with transfers._native_tls(
+                    DEFAULT_NATIVE_SERVER,
+                    connection_factory=unittest.mock.Mock(return_value=FakeResponse()),
+                    tls_context_factory=unittest.mock.Mock(return_value=context),
+                ):
+                    raise FileNotFoundError("local operation")
+
+    def test_explicit_ca_settings_and_other_servers_do_not_bootstrap(self):
+        for environment, server in (
+            ({"X509_CERT_FILE": "/custom/ca.pem"}, DEFAULT_NATIVE_SERVER),
+            ({"X509_CERT_DIR": "/custom/certificates"}, DEFAULT_NATIVE_SERVER),
+            ({}, "roots://other.invalid"),
+        ):
+            with self.subTest(server=server, environment=environment):
+                with unittest.mock.patch.dict(os.environ, environment, clear=True):
+                    with transfers._native_tls(
+                        server,
+                        connection_factory=unittest.mock.Mock(
+                            side_effect=AssertionError("Unexpected network access")
+                        ),
+                    ) as changes:
+                        self.assertIsNone(changes)
+                    self.assertEqual(dict(os.environ), environment)
+
+    def test_verified_chain_must_include_a_ca_certificate(self):
+        class Tls:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def get_verified_chain(self):
+                return ()
+
+        context = unittest.mock.Mock()
+        context.wrap_socket.return_value = Tls()
+        with self.assertRaisesRegex(CliError, "has no CA certificate"):
+            with transfers._native_tls(
+                DEFAULT_NATIVE_SERVER,
+                connection_factory=unittest.mock.Mock(return_value=FakeResponse()),
+                tls_context_factory=unittest.mock.Mock(return_value=context),
+            ):
+                pass
 
 
 if __name__ == "__main__":
