@@ -111,7 +111,7 @@ def token():
 @click.option(
     "--paste-code",
     is_flag=True,
-    help="Headless login: paste the full callback URL instead of starting a listener.",
+    help="Remote login: paste the authorization code displayed at the issuer's HTTPS page. No listener is started.",
 )
 @click.pass_obj
 @handle_errors

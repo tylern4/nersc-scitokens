@@ -73,31 +73,19 @@ class Callback(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def parse_pasted_callback(value):
-    """Extract a callback query without trusting a different redirect target."""
-    try:
-        target = urllib.parse.urlsplit(value.strip())
-    except ValueError as error:
-        raise CliError("Paste the full callback URL from the browser address bar") from error
-    if (
-        target.scheme != "http"
-        or target.netloc != "127.0.0.1:8765"
-        or target.path != "/callback"
-        or target.fragment
-    ):
-        raise CliError(
-            f"Paste the full callback URL beginning with {REDIRECT_URI}?"
-        )
-    return urllib.parse.parse_qs(target.query)
+def hosted_redirect_uri(issuer):
+    return f"{issuer}/complete"
 
 
-def exchange_code(issuer, code, verifier, *, client_id=None, opener=None):
+def exchange_code(
+    issuer, code, verifier, *, client_id=None, redirect_uri=REDIRECT_URI, opener=None
+):
     resolved_id = client_id or DEFAULT_CLIENT_ID
     body = urllib.parse.urlencode({
         "grant_type": "authorization_code",
         "client_id": resolved_id,
         "code": code,
-        "redirect_uri": REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "code_verifier": verifier,
     }).encode()
     request = urllib.request.Request(
@@ -172,6 +160,7 @@ def issue_token(
     issuer = validate_issuer(issuer)
     resolved_id = client_id or DEFAULT_CLIENT_ID
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
+    redirect_uri = hosted_redirect_uri(issuer) if paste_code else REDIRECT_URI
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
@@ -181,7 +170,7 @@ def issue_token(
     query = urllib.parse.urlencode({
         "response_type": "code",
         "client_id": resolved_id,
-        "redirect_uri": REDIRECT_URI,
+        "redirect_uri": redirect_uri,
         "scope": "openid wlcg",
         "state": state,
         "nonce": nonce,
@@ -198,11 +187,18 @@ def issue_token(
         show_url(authorization_url)
         if paste_code:
             try:
-                response = parse_pasted_callback(read_callback(
-                    "Paste the full callback URL from the browser address bar: "
-                ))
+                pasted = read_callback(
+                    "Paste the authorization code shown on the issuer page: "
+                ).strip()
             except EOFError:
-                raise CliError("No OAuth callback URL was provided") from None
+                raise CliError("No authorization code was provided") from None
+            if not pasted:
+                raise CliError("No authorization code was provided")
+            if not re.fullmatch(r"[A-Z2-7]+", pasted):
+                raise CliError(
+                    "Paste only the Base32 authorization code displayed on the issuer page"
+                )
+            response = {"code": [pasted]}
         else:
             if not no_browser:
                 open_browser(authorization_url)
@@ -215,7 +211,7 @@ def issue_token(
             server.server_close()
 
     response = response or {}
-    if response.get("state") != [state]:
+    if not paste_code and response.get("state") != [state]:
         raise CliError("OAuth callback state did not match; no token was requested")
     if "error" in response:
         error_name = safe_oauth_error(response["error"][0])
@@ -230,6 +226,7 @@ def issue_token(
         codes[0],
         verifier,
         client_id=resolved_id,
+        redirect_uri=redirect_uri,
         opener=network,
     )
     verified = verify_jwt(
