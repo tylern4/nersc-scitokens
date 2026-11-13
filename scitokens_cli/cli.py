@@ -178,6 +178,18 @@ def http(console, url, token_file, ca_file):
     show_transfer(console, result)
 
 
+def _format_decimal_rate(size_bytes, seconds):
+    rate = size_bytes / seconds
+    for scale, unit in (
+        (1_000_000_000, "GB/s"),
+        (1_000_000, "MB/s"),
+        (1_000, "kB/s"),
+    ):
+        if rate >= scale:
+            return f"{rate / scale:.2f} {unit}"
+    return f"{rate:.2f} B/s"
+
+
 @xrootd.command()
 @click.argument("url")
 @token_file_option
@@ -193,9 +205,14 @@ def http(console, url, token_file, ca_file):
     envvar="XROOTD_HTTPS_CA_FILE",
     help="Optional CA file for the HTTPS endpoint.",
 )
+@click.option(
+    "--decimal-rate",
+    is_flag=True,
+    help="Show B/s, kB/s, MB/s, or GB/s instead of MiB/s and Mbit/s.",
+)
 @click.pass_obj
 @handle_errors
-def throughput(console, url, token_file, size_gib, ca_file):
+def throughput(console, url, token_file, size_gib, ca_file, decimal_rate):
     """Measure HTTPS PUT/GET bandwidth and verify the downloaded content."""
     console.print(
         f"Streaming {size_gib:g} GiB in each direction; no local test file is created."
@@ -206,20 +223,28 @@ def throughput(console, url, token_file, size_gib, ca_file):
     table = Table(title="XRootD HTTPS throughput", box=None)
     table.add_column("Operation", style="cyan")
     table.add_column("Seconds", justify="right")
-    table.add_column("MiB/s", justify="right")
-    table.add_column("Mbit/s", justify="right")
+    table.add_column("Rate" if decimal_rate else "MiB/s", justify="right")
+    if not decimal_rate:
+        table.add_column("Mbit/s", justify="right")
     for operation, seconds in (
         ("PUT", result.upload_seconds),
         ("GET", result.download_seconds),
     ):
-        mib_per_second = result.size_bytes / seconds / 1024**2
-        mbit_per_second = result.size_bytes * 8 / seconds / 1_000_000
-        table.add_row(
-            operation,
-            f"{seconds:.2f}",
-            f"{mib_per_second:.2f}",
-            f"{mbit_per_second:.2f}",
-        )
+        if decimal_rate:
+            table.add_row(
+                operation,
+                f"{seconds:.2f}",
+                _format_decimal_rate(result.size_bytes, seconds),
+            )
+        else:
+            mib_per_second = result.size_bytes / seconds / 1024**2
+            mbit_per_second = result.size_bytes * 8 / seconds / 1_000_000
+            table.add_row(
+                operation,
+                f"{seconds:.2f}",
+                f"{mib_per_second:.2f}",
+                f"{mbit_per_second:.2f}",
+            )
     console.print(table)
     console.print(Panel(
         f"PASS: {result.size_bytes} bytes matched by SHA-256; remote file deleted",

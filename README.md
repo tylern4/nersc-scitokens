@@ -68,7 +68,7 @@ nersc-scitokens xrootd throughput \
   --size-gib 10
 ```
 
-The throughput test streams 10 GiB in each direction by default, without creating a local test file. It reports elapsed seconds, MiB/s, and Mbit/s for PUT and GET, compares SHA-256 digests, and deletes the remote file. Its timing includes TLS, HTTP, and client processing overhead.
+The throughput test streams 10 GiB in each direction by default, without creating a local test file. It reports elapsed seconds, MiB/s, and Mbit/s for PUT and GET, compares SHA-256 digests, and deletes the remote file. Its timing includes TLS, HTTP, and client processing overhead. Add `--decimal-rate` to report human-readable decimal byte rates instead, automatically selecting B/s, kB/s, MB/s, or GB/s.
 
 ## Test native XRootD access
 
@@ -129,7 +129,7 @@ Uploads stream local files and refuse to replace remote files unless `--force` i
 nersc-scitokens token issue
 nersc-scitokens token verify
 nersc-scitokens xrootd http URL
-nersc-scitokens xrootd throughput URL [--size-gib N]
+nersc-scitokens xrootd throughput URL [--size-gib N] [--decimal-rate]
 nersc-scitokens xrootd native PATH [--keep]
 nersc-scitokens xrootd ls PATH [--json]
 nersc-scitokens xrootd stat PATH [--json]

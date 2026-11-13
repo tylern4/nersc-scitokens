@@ -155,8 +155,31 @@ class CliTests(unittest.TestCase):
         self.assertIn("102.40", output)
         self.assertIn("204.80", output)
         self.assertIn("858.99", output)
+        self.assertIn("MiB/s", output)
+        self.assertIn("Mbit/s", output)
         self.assertIn("SHA-256", output)
         self.assertIn("remote file deleted", output)
+
+    def test_http_throughput_offers_human_readable_decimal_rates(self):
+        url = "https://dtn14.nersc.gov/global/cfs/cdirs/das/scitokens-test"
+        result = ThroughputResult(
+            location=url + "/random.bin",
+            size_bytes=10 * 1024**3,
+            upload_seconds=100.0,
+            download_seconds=5.0,
+        )
+        with patch("scitokens_cli.cli.test_http_throughput", return_value=result):
+            status = main([
+                "xrootd", "throughput", url, "--decimal-rate",
+                "--size-gib", "10", "--token-file", "synthetic-token",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        output = self.stream.getvalue()
+        self.assertIn("Rate", output)
+        self.assertIn("107.37 MB/s", output)
+        self.assertIn("2.15 GB/s", output)
+        self.assertNotIn("MiB/s", output)
+        self.assertNotIn("Mbit/s", output)
 
     def test_native_passes_keep_to_direct_transfer(self):
         result = TransferResult(
