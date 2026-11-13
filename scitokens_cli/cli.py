@@ -119,7 +119,7 @@ def issue(console, issuer, ca_file, token_file, no_browser, paste_code):
     """Run the interactive Globus token flow."""
     def show_url(url):
         console.print("Authenticate with Globus and your NERSC identity:")
-        console.print(Text(url))
+        console.print(Text(url), soft_wrap=True)
 
     result = issue_token(
         issuer,

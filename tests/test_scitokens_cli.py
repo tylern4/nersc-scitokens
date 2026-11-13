@@ -69,6 +69,24 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("synthetic-secret", self.stream.getvalue())
         self.assertIn("Token issued", self.stream.getvalue())
 
+    def test_issue_prints_unwrapped_copyable_authorization_url(self):
+        issued = IssuedToken(
+            claims={"iss": "https://issuer.invalid", "sub": "synthetic-user", "exp": 123},
+            output=Path("synthetic-token"),
+        )
+        with patch("scitokens_cli.cli.issue_token", return_value=issued) as issue:
+            status = main([
+                "token", "issue", "--token-file", "synthetic-token", "--no-browser",
+            ], console=self.console)
+        self.assertEqual(status, 0)
+        url = (
+            "https://issuer.invalid/authorize?response_type=code"
+            "&client_id=nersc-scitokens-cli&state=synthetic-state"
+        )
+        self.assertGreater(len(url), self.console.width)
+        issue.call_args.kwargs["show_url"](url)
+        self.assertIn(url + "\n", self.stream.getvalue())
+
     def test_issue_paste_code_is_explicit_and_disables_browser(self):
         issued = IssuedToken(
             claims={"iss": "https://issuer.invalid", "sub": "synthetic-user", "exp": 123},
