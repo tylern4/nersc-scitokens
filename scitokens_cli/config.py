@@ -12,12 +12,12 @@ import urllib.request
 DEFAULT_ISSUER = "https://scitokens.nersc.gov/scitokens-server"
 DEVELOPMENT_ISSUER = "https://scitokens-dev.nersc.gov/scitokens-server"
 DEFAULT_CLIENT_ID = "nersc-scitokens-cli"
-DEFAULT_AUDIENCE = "https://dtn14.nersc.gov"
+DEFAULT_AUDIENCE = "dtn.nersc.gov"
 DEVELOPMENT_XROOTD_AUDIENCE = "dtn.nersc.gov"
 DEFAULT_REQUESTED_SCOPES = "openid wlcg"
 HTCONDOR_CLIENT_ID = "nersc-scitokens-htcondor"
 COMBINED_CLIENT_ID = "nersc-scitokens-combined"
-HTCONDOR_AUDIENCE = "cech.nersc.gov"
+HTCONDOR_AUDIENCE = "compute.nersc.gov"
 DEVELOPMENT_HTCONDOR_AUDIENCE = "compute.nersc.gov"
 XROOTD_REQUIRED_SCOPES = (
     "storage.read:/", "storage.create:/", "storage.modify:/",

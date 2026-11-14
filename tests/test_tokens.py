@@ -76,7 +76,7 @@ class TokenTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def verify_claims(
-        self, claims, *, expected_audience="https://dtn14.nersc.gov",
+        self, claims, *, expected_audience="dtn.nersc.gov",
         required_scopes=None,
     ):
         jwk = {
@@ -183,7 +183,7 @@ class TokenTests(unittest.TestCase):
         claims = {
             "iss": "https://issuer.invalid", "sub": "synthetic-user",
             "nersc_username": "synthetic-login",
-            "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic",
+            "aud": "dtn.nersc.gov", "scope": "read:/synthetic",
             "iat": 100, "exp": 2_000_000_000,
         }
         pyjwk = Mock()
@@ -210,7 +210,7 @@ class TokenTests(unittest.TestCase):
     def test_combined_verification_requires_all_audiences_and_capabilities(self):
         from scitokens_cli.config import CliError
 
-        audiences = ("https://dtn14.nersc.gov", "cech.nersc.gov")
+        audiences = ("dtn.nersc.gov", "compute.nersc.gov")
         required = (
             "storage.read:/", "storage.create:/", "storage.modify:/",
             "condor:/READ", "condor:/WRITE",
@@ -230,7 +230,7 @@ class TokenTests(unittest.TestCase):
         )
         self.assertEqual(
             result.expected_audience,
-            "https://dtn14.nersc.gov, cech.nersc.gov",
+            "dtn.nersc.gov, compute.nersc.gov",
         )
         self.assertEqual(decode.call_args.kwargs["audience"], audiences)
 
@@ -283,7 +283,7 @@ class TokenTests(unittest.TestCase):
                 self.assertEqual(capability_satisfies(granted, required), expected)
 
     def test_verification_without_required_scopes_accepts_other_nonempty_scopes(self):
-        claims = self.valid_claims("https://dtn14.nersc.gov", "read:/synthetic")
+        claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
         result, _decode = self.verify_claims(claims, required_scopes=None)
         self.assertEqual(result.claims["scope"], "read:/synthetic")
 
@@ -305,7 +305,7 @@ class TokenTests(unittest.TestCase):
             with self.subTest(username=repr(username)):
                 claims = {
                     "iss": "https://issuer.invalid", "sub": "synthetic-user",
-                    "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic",
+                    "aud": "dtn.nersc.gov", "scope": "read:/synthetic",
                     "iat": 100, "exp": 2_000_000_000,
                 }
                 if username is not missing:
@@ -336,7 +336,7 @@ class TokenTests(unittest.TestCase):
         issuer = "https://issuer.invalid"
         claims = {
             "iss": issuer, "sub": "synthetic-user",
-            "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic", "exp": 123,
+            "aud": "dtn.nersc.gov", "scope": "read:/synthetic", "exp": 123,
         }
         token = unsigned_jwt(claims)
         shown = {}
@@ -360,7 +360,7 @@ class TokenTests(unittest.TestCase):
         browser = Mock()
         verified = VerificationResult(
             claims={**claims, "iat": 100},
-            expected_audience="https://dtn14.nersc.gov",
+            expected_audience="dtn.nersc.gov",
         )
         with (
             patch("scitokens_cli.tokens.exchange_code", return_value=token) as exchange,
@@ -402,12 +402,12 @@ class TokenTests(unittest.TestCase):
         issuer = "https://issuer.invalid/scitokens-server"
         claims = {
             "iss": issuer, "sub": "synthetic-user",
-            "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic", "exp": 123,
+            "aud": "dtn.nersc.gov", "scope": "read:/synthetic", "exp": 123,
         }
         token = unsigned_jwt(claims)
         verified = VerificationResult(
             claims={**claims, "iat": 100},
-            expected_audience="https://dtn14.nersc.gov",
+            expected_audience="dtn.nersc.gov",
         )
         shown = {}
         browser = Mock()
@@ -536,7 +536,7 @@ class TokenTests(unittest.TestCase):
         issuer = "https://issuer.invalid"
         claims = {
             "iss": issuer, "sub": "synthetic-user",
-            "aud": "https://dtn14.nersc.gov", "scope": "read:/synthetic",
+            "aud": "dtn.nersc.gov", "scope": "read:/synthetic",
             "iat": 100, "exp": 123,
         }
         shown = {}
@@ -573,7 +573,7 @@ class TokenTests(unittest.TestCase):
         from scitokens_cli.config import CliError
 
         claims = self.valid_claims(
-            "https://dtn14.nersc.gov",
+            "dtn.nersc.gov",
             "storage.read:/scitokens storage.create:/scitokens",
         )
         jwk = {
@@ -600,7 +600,7 @@ class TokenTests(unittest.TestCase):
             issue_token(
                 "https://issuer.invalid",
                 self.token_file,
-                expected_audience="https://dtn14.nersc.gov",
+                expected_audience="dtn.nersc.gov",
                 required_scopes=(
                     "storage.read:/", "storage.create:/", "storage.modify:/",
                 ),

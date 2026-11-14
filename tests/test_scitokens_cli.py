@@ -63,7 +63,7 @@ class CliTests(unittest.TestCase):
     def invoke_verify(self, *options):
         verified = VerificationResult(
             claims={"exp": 123},
-            expected_audience="https://dtn14.nersc.gov",
+            expected_audience="dtn.nersc.gov",
         )
         with patch("scitokens_cli.cli.verify_token", return_value=verified) as verify:
             status = main(
@@ -145,7 +145,7 @@ class CliTests(unittest.TestCase):
             "required_scopes": (
                 "storage.read:/", "storage.create:/", "storage.modify:/",
             ),
-            "expected_audience": ("https://dtn14.nersc.gov",),
+            "expected_audience": ("dtn.nersc.gov",),
             "token_file": Path.home() / ".nersc" / "xrootd",
         }
         self.assertEqual(default, expected)
@@ -159,7 +159,7 @@ class CliTests(unittest.TestCase):
                     "client_id": "nersc-scitokens-htcondor",
                     "requested_scopes": "openid",
                     "required_scopes": ("condor:/READ", "condor:/WRITE"),
-                    "expected_audience": ("cech.nersc.gov",),
+                    "expected_audience": ("compute.nersc.gov",),
                     "token_file": Path.home() / ".nersc" / "condor",
                 },
             ),
@@ -173,7 +173,7 @@ class CliTests(unittest.TestCase):
                         "condor:/READ", "condor:/WRITE",
                     ),
                     "expected_audience": (
-                        "https://dtn14.nersc.gov", "cech.nersc.gov",
+                        "dtn.nersc.gov", "compute.nersc.gov",
                     ),
                     "token_file": Path.home() / ".nersc" / "scitoken",
                 },
@@ -217,20 +217,20 @@ class CliTests(unittest.TestCase):
         combined = self.invoke_verify("--htcondor", "--xrootd")
         self.assertEqual(default.args[1], Path.home() / ".nersc/xrootd")
         self.assertEqual(default.kwargs["expected_audience"], (
-            "https://dtn14.nersc.gov",
+            "dtn.nersc.gov",
         ))
         self.assertEqual(default.kwargs["required_scopes"], (
             "storage.read:/", "storage.create:/", "storage.modify:/",
         ))
         self.assertEqual(default, explicit)
         self.assertEqual(htcondor.args[1], Path.home() / ".nersc/condor")
-        self.assertEqual(htcondor.kwargs["expected_audience"], ("cech.nersc.gov",))
+        self.assertEqual(htcondor.kwargs["expected_audience"], ("compute.nersc.gov",))
         self.assertEqual(htcondor.kwargs["required_scopes"], (
             "condor:/READ", "condor:/WRITE",
         ))
         self.assertEqual(combined.args[1], Path.home() / ".nersc/scitoken")
         self.assertEqual(combined.kwargs["expected_audience"], (
-            "https://dtn14.nersc.gov", "cech.nersc.gov",
+            "dtn.nersc.gov", "compute.nersc.gov",
         ))
         self.assertEqual(combined.kwargs["required_scopes"], (
             "storage.read:/", "storage.create:/", "storage.modify:/",
@@ -258,7 +258,7 @@ class CliTests(unittest.TestCase):
                 "iss": "https://issuer.invalid", "sub": "synthetic-user",
                 "scope": "read:/synthetic", "exp": 123,
             },
-            expected_audience="https://dtn14.nersc.gov",
+            expected_audience="dtn.nersc.gov",
         )
         with patch("scitokens_cli.cli.verify_token", return_value=verified) as verify:
             status = main([
@@ -269,7 +269,7 @@ class CliTests(unittest.TestCase):
         verify.assert_called_once_with(
             "https://issuer.invalid", Path("synthetic-token"),
             ca_file="synthetic-ca.pem",
-            expected_audience=("https://dtn14.nersc.gov",),
+            expected_audience=("dtn.nersc.gov",),
             required_scopes=(
                 "storage.read:/", "storage.create:/", "storage.modify:/",
             ),

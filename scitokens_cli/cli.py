@@ -64,9 +64,9 @@ class TokenProfile:
 def token_profiles(issuer):
     """Return the fixed public-client profiles for a known deployment.
 
-    Development and production intentionally use separate administrator-owned
-    audience sets. Other issuer URLs retain the production expectations rather
-    than allowing callers to supply arbitrary audiences.
+    Development and production use the same administrator-owned audiences.
+    Other issuer URLs retain the production expectations rather than allowing
+    callers to supply arbitrary audiences.
     """
     development = validate_issuer(issuer) == DEVELOPMENT_ISSUER
     xrootd_audience = (
