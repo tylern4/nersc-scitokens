@@ -185,6 +185,31 @@ class CliTests(unittest.TestCase):
                     self.profile_arguments(self.invoke_issue(*flags)), expected
                 )
 
+    def test_development_issuer_uses_only_fixed_development_audiences(self):
+        issuer = "https://scitokens-dev.nersc.gov/scitokens-server"
+        cases = (
+            ((), ("dtn.nersc.gov",)),
+            (("--xrootd",), ("dtn.nersc.gov",)),
+            (("--htcondor",), ("compute.nersc.gov",)),
+            (
+                ("--xrootd", "--htcondor"),
+                ("dtn.nersc.gov", "compute.nersc.gov"),
+            ),
+        )
+        for flags, expected_audience in cases:
+            with self.subTest(flags=flags, operation="issue"):
+                call = self.invoke_issue(*flags, "--issuer", issuer)
+                self.assertEqual(call.args[0], issuer)
+                self.assertEqual(
+                    call.kwargs["expected_audience"], expected_audience
+                )
+            with self.subTest(flags=flags, operation="verify"):
+                call = self.invoke_verify(*flags, "--issuer", issuer)
+                self.assertEqual(call.args[0], issuer)
+                self.assertEqual(
+                    call.kwargs["expected_audience"], expected_audience
+                )
+
     def test_verify_flags_select_matching_profiles_and_default_to_xrootd(self):
         default = self.invoke_verify()
         explicit = self.invoke_verify("--xrootd")

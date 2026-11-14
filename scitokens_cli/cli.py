@@ -26,12 +26,16 @@ from .config import (
     DEFAULT_NATIVE_SERVER,
     DEFAULT_REQUESTED_SCOPES,
     DEFAULT_TOKEN_FILE,
+    DEVELOPMENT_HTCONDOR_AUDIENCE,
+    DEVELOPMENT_ISSUER,
+    DEVELOPMENT_XROOTD_AUDIENCE,
     HTCONDOR_AUDIENCE,
     HTCONDOR_CLIENT_ID,
     HTCONDOR_REQUIRED_SCOPES,
     HTCONDOR_TOKEN_FILE,
     XROOTD_REQUIRED_SCOPES,
     CliError,
+    validate_issuer,
 )
 from .tokens import issue_token, verify_token
 from .transfers import (
@@ -57,35 +61,52 @@ class TokenProfile:
     token_file: Path
 
 
-XROOTD_TOKEN_PROFILE = TokenProfile(
-    client_id=DEFAULT_CLIENT_ID,
-    requested_scopes=DEFAULT_REQUESTED_SCOPES,
-    required_scopes=XROOTD_REQUIRED_SCOPES,
-    expected_audiences=(DEFAULT_AUDIENCE,),
-    token_file=DEFAULT_TOKEN_FILE,
-)
-HTCONDOR_TOKEN_PROFILE = TokenProfile(
-    client_id=HTCONDOR_CLIENT_ID,
-    requested_scopes="openid",
-    required_scopes=HTCONDOR_REQUIRED_SCOPES,
-    expected_audiences=(HTCONDOR_AUDIENCE,),
-    token_file=HTCONDOR_TOKEN_FILE,
-)
-COMBINED_TOKEN_PROFILE = TokenProfile(
-    client_id=COMBINED_CLIENT_ID,
-    requested_scopes="openid",
-    required_scopes=COMBINED_REQUIRED_SCOPES,
-    expected_audiences=(DEFAULT_AUDIENCE, HTCONDOR_AUDIENCE),
-    token_file=COMBINED_TOKEN_FILE,
-)
+def token_profiles(issuer):
+    """Return the fixed public-client profiles for a known deployment.
+
+    Development and production intentionally use separate administrator-owned
+    audience sets. Other issuer URLs retain the production expectations rather
+    than allowing callers to supply arbitrary audiences.
+    """
+    development = validate_issuer(issuer) == DEVELOPMENT_ISSUER
+    xrootd_audience = (
+        DEVELOPMENT_XROOTD_AUDIENCE if development else DEFAULT_AUDIENCE
+    )
+    htcondor_audience = (
+        DEVELOPMENT_HTCONDOR_AUDIENCE if development else HTCONDOR_AUDIENCE
+    )
+    return (
+        TokenProfile(
+            client_id=DEFAULT_CLIENT_ID,
+            requested_scopes=DEFAULT_REQUESTED_SCOPES,
+            required_scopes=XROOTD_REQUIRED_SCOPES,
+            expected_audiences=(xrootd_audience,),
+            token_file=DEFAULT_TOKEN_FILE,
+        ),
+        TokenProfile(
+            client_id=HTCONDOR_CLIENT_ID,
+            requested_scopes="openid",
+            required_scopes=HTCONDOR_REQUIRED_SCOPES,
+            expected_audiences=(htcondor_audience,),
+            token_file=HTCONDOR_TOKEN_FILE,
+        ),
+        TokenProfile(
+            client_id=COMBINED_CLIENT_ID,
+            requested_scopes="openid",
+            required_scopes=COMBINED_REQUIRED_SCOPES,
+            expected_audiences=(xrootd_audience, htcondor_audience),
+            token_file=COMBINED_TOKEN_FILE,
+        ),
+    )
 
 
-def select_token_profile(*, xrootd=False, htcondor=False):
+def select_token_profile(*, issuer=DEFAULT_ISSUER, xrootd=False, htcondor=False):
+    xrootd_profile, htcondor_profile, combined_profile = token_profiles(issuer)
     if xrootd and htcondor:
-        return COMBINED_TOKEN_PROFILE
+        return combined_profile
     if htcondor:
-        return HTCONDOR_TOKEN_PROFILE
-    return XROOTD_TOKEN_PROFILE
+        return htcondor_profile
+    return xrootd_profile
 
 
 def issuer_options(function):
@@ -193,7 +214,9 @@ def issue(
     console, issuer, ca_file, token_file, xrootd, htcondor, no_browser, paste_code
 ):
     """Run the interactive Globus token flow."""
-    profile = select_token_profile(xrootd=xrootd, htcondor=htcondor)
+    profile = select_token_profile(
+        issuer=issuer, xrootd=xrootd, htcondor=htcondor
+    )
     token_file = token_file or profile.token_file
 
     def show_url(url):
@@ -229,7 +252,9 @@ def issue(
 @handle_errors
 def verify(console, issuer, ca_file, token_file, xrootd, htcondor):
     """Verify the signed JWT using the issuer's public JWKS."""
-    profile = select_token_profile(xrootd=xrootd, htcondor=htcondor)
+    profile = select_token_profile(
+        issuer=issuer, xrootd=xrootd, htcondor=htcondor
+    )
     token_file = token_file or profile.token_file
     result = verify_token(
         issuer,

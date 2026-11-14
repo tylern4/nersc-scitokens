@@ -29,11 +29,13 @@ nersc-scitokens token issue
 
 Select exactly the public-client profile needed. With no service flag, both `token issue` and `token verify` use XRootD.
 
-| Selection | Public client | Requested OAuth scopes | Required capabilities | Expected audience | Default token path |
-| --- | --- | --- | --- | --- | --- |
-| default or `--xrootd` | `nersc-scitokens-cli` | `openid wlcg` | `storage.read:/ storage.create:/ storage.modify:/` | `https://dtn14.nersc.gov` | `~/.nersc/xrootd` |
-| `--htcondor` | `nersc-scitokens-htcondor` | `openid` | `condor:/READ condor:/WRITE` | `cech.nersc.gov` | `~/.nersc/condor` |
-| `--xrootd --htcondor` | `nersc-scitokens-combined` | `openid` | All five above | Both audiences above | `~/.nersc/scitoken` |
+| Selection | Public client | Requested OAuth scopes | Required capabilities | Production audience | Development audience | Default token path |
+| --- | --- | --- | --- | --- | --- | --- |
+| default or `--xrootd` | `nersc-scitokens-cli` | `openid wlcg` | `storage.read:/ storage.create:/ storage.modify:/` | `https://dtn14.nersc.gov` | `dtn.nersc.gov` | `~/.nersc/xrootd` |
+| `--htcondor` | `nersc-scitokens-htcondor` | `openid` | `condor:/READ condor:/WRITE` | `cech.nersc.gov` | `compute.nersc.gov` | `~/.nersc/condor` |
+| `--xrootd --htcondor` | `nersc-scitokens-combined` | `openid` | All five above | Both production audiences | Both development audiences | `~/.nersc/scitoken` |
+
+Audience values are exact opaque strings, not URLs that the CLI contacts. The development values deliberately omit `https://`. The CLI selects the development column only for issuer `https://scitokens-dev.nersc.gov/scitokens-server`; its default production column is unchanged. Callers cannot select arbitrary audiences.
 
 Issue and verify a combined token with both flags:
 
