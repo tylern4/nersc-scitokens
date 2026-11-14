@@ -23,6 +23,7 @@ from .config import (
     CliError,
     DEFAULT_AUDIENCE,
     DEFAULT_CLIENT_ID,
+    DEFAULT_REQUESTED_SCOPES,
     build_opener,
     read_json,
     read_token,
@@ -34,6 +35,62 @@ PRINTABLE_CLAIMS = (
     "iss", "sub", "nersc_username", "aud", "scope", "wlcg.ver", "iat", "nbf", "exp"
 )
 REDIRECT_URI = "http://127.0.0.1:8765/callback"
+STORAGE_OPERATIONS = frozenset(("read", "create", "modify"))
+
+
+def capability_satisfies(granted, required):
+    """Return whether a granted signed scope covers a required capability.
+
+    Storage capabilities use hierarchical absolute paths: a grant at the required
+    path or below it is sufficient, but a different storage operation never is.
+    Dot segments are rejected so lexical matching cannot hide path traversal.
+    Thus storage.read:/scitokens satisfies storage.read:/ for the development
+    issuer. Condor and all other capabilities require an exact string match.
+    """
+    if not isinstance(granted, str) or not isinstance(required, str):
+        return False
+    granted_operation, granted_separator, granted_path = granted.partition(":")
+    required_operation, required_separator, required_path = required.partition(":")
+    same_storage_operation = (
+        granted_separator == ":"
+        and required_separator == ":"
+        and granted_operation == required_operation
+        and granted_operation.startswith("storage.")
+        and granted_operation.removeprefix("storage.") in STORAGE_OPERATIONS
+    )
+    if same_storage_operation and any(
+        segment in (".", "..")
+        for path in (granted_path, required_path)
+        for segment in path.split("/")
+    ):
+        return False
+    if granted == required:
+        return True
+    if (
+        not same_storage_operation
+        or not granted_path.startswith("/")
+        or not required_path.startswith("/")
+    ):
+        return False
+    # A slash boundary prevents /scitokens-other from matching /scitokens.
+    return granted_path.startswith(required_path.rstrip("/") + "/")
+
+
+def _expected_audiences(value):
+    audiences = (value,) if isinstance(value, str) else tuple(value)
+    if not audiences or any(not isinstance(item, str) or not item for item in audiences):
+        raise CliError("At least one nonempty expected audience is required")
+    return audiences
+
+
+def _missing_capabilities(scope, required_scopes):
+    if not isinstance(scope, str):
+        raise CliError("The token has no valid signed scope string")
+    granted = scope.split()
+    return tuple(
+        required for required in required_scopes
+        if not any(capability_satisfies(item, required) for item in granted)
+    )
 
 
 @dataclass(frozen=True)
@@ -148,7 +205,9 @@ def issue_token(
     *,
     ca_file=None,
     expected_audience=None,
+    required_scopes=None,
     client_id=None,
+    requested_scopes=None,
     no_browser=False,
     paste_code=False,
     show_url=print,
@@ -160,6 +219,7 @@ def issue_token(
     issuer = validate_issuer(issuer)
     resolved_id = client_id or DEFAULT_CLIENT_ID
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
+    requested_scopes = requested_scopes or DEFAULT_REQUESTED_SCOPES
     redirect_uri = hosted_redirect_uri(issuer) if paste_code else REDIRECT_URI
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -171,7 +231,7 @@ def issue_token(
         "response_type": "code",
         "client_id": resolved_id,
         "redirect_uri": redirect_uri,
-        "scope": "openid wlcg",
+        "scope": requested_scopes,
         "state": state,
         "nonce": nonce,
         "code_challenge": challenge,
@@ -233,6 +293,7 @@ def issue_token(
         issuer,
         token,
         expected_audience=expected_audience,
+        required_scopes=required_scopes,
         opener=network,
     )
     output = Path(output).expanduser()
@@ -259,8 +320,11 @@ def get_jwks(issuer, opener):
     return result
 
 
-def verify_jwt(issuer, token, *, expected_audience, opener):
+def verify_jwt(
+    issuer, token, *, expected_audience, opener, required_scopes=None
+):
     """Verify a token's RS256 signature, registered claims, and current validity."""
+    audiences = _expected_audiences(expected_audience)
     jwks = get_jwks(issuer, opener)
     try:
         header = jwt.get_unverified_header(token)
@@ -283,7 +347,7 @@ def verify_jwt(issuer, token, *, expected_audience, opener):
             key=jwt.PyJWK.from_dict(jwk, algorithm="RS256").key,
             algorithms=["RS256"],
             issuer=issuer,
-            audience=expected_audience,
+            audience=audiences[0] if len(audiences) == 1 else audiences,
             options={
                 "require": [
                     "iss", "sub", "nersc_username", "aud", "iat", "exp", "scope"
@@ -298,12 +362,22 @@ def verify_jwt(issuer, token, *, expected_audience, opener):
             or re.fullmatch(r"[A-Za-z0-9._-]+", nersc_username) is None
         ):
             raise CliError("The token has no valid NERSC local username")
+        token_audience = claims["aud"]
+        actual_audiences = (
+            (token_audience,) if isinstance(token_audience, str) else token_audience
+        )
+        if any(expected not in actual_audiences for expected in audiences):
+            raise CliError("The token does not contain every expected audience")
+        if required_scopes is not None and _missing_capabilities(
+            claims["scope"], required_scopes
+        ):
+            raise CliError("The token is missing required capabilities")
     except (ValueError, KeyError, TypeError, jwt.PyJWTError) as error:
         raise CliError(f"Token verification failed: {error}") from None
     printable = {claim: claims[claim] for claim in PRINTABLE_CLAIMS if claim in claims}
     return VerificationResult(
         claims=printable,
-        expected_audience=expected_audience,
+        expected_audience=", ".join(audiences),
     )
 
 
@@ -313,6 +387,7 @@ def verify_token(
     *,
     ca_file=None,
     expected_audience=None,
+    required_scopes=None,
     opener=None,
 ):
     issuer = validate_issuer(issuer)
@@ -320,5 +395,9 @@ def verify_token(
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
     opener = opener or build_opener(ca_file)
     return verify_jwt(
-        issuer, token, expected_audience=expected_audience, opener=opener
+        issuer,
+        token,
+        expected_audience=expected_audience,
+        required_scopes=required_scopes,
+        opener=opener,
     )

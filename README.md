@@ -1,8 +1,8 @@
 # NERSC SciTokens CLI
 
-`nersc-scitokens` obtains and verifies tokens from the NERSC SciTokens issuer and tests access to NERSC storage through XRootD.
+`nersc-scitokens` obtains and verifies NERSC SciTokens for XRootD and/or HTCondor and tests access to NERSC storage through XRootD.
 
-The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are never printed by the CLI. New tokens are saved with mode `0600` at `~/.xrootd/nersc/token` by default.
+The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are never printed by the CLI. New tokens are saved with mode `0600` at the selected profile's default path below.
 
 ## Install
 
@@ -27,9 +27,24 @@ Run the interactive NERSC/Globus login:
 nersc-scitokens token issue
 ```
 
+Select exactly the public-client profile needed. With no service flag, both `token issue` and `token verify` use XRootD.
+
+| Selection | Public client | Requested OAuth scopes | Required capabilities | Expected audience | Default token path |
+| --- | --- | --- | --- | --- | --- |
+| default or `--xrootd` | `nersc-scitokens-cli` | `openid wlcg` | `storage.read:/ storage.create:/ storage.modify:/` | `https://dtn14.nersc.gov` | `~/.xrootd/nersc/token` |
+| `--htcondor` | `nersc-scitokens-htcondor` | `openid` | `condor:/READ condor:/WRITE` | `cech.nersc.gov` | `~/.condor/nersc/token` |
+| `--xrootd --htcondor` | `nersc-scitokens-combined` | `openid` | All five above | Both audiences above | `~/.scitokens/nersc/token` |
+
+Issue and verify a combined token with both flags:
+
+```sh
+nersc-scitokens token issue --xrootd --htcondor
+nersc-scitokens token verify --xrootd --htcondor
+```
+
 By default, the command opens a browser, starts a loopback listener on `127.0.0.1:8765`, verifies the returned token, and prints selected claims rather than the token itself. `--no-browser` prints the login URL without opening a browser but still requires the loopback listener to receive the callback.
 
-The command creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the registered public client `nersc-scitokens-cli` with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens are configured to expire after 11 days; run the command again to get a fresh token. An already issued token keeps its original expiration. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
+The command creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the selected registered public client with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens are configured to expire after 11 days; run the command again to get a fresh token. An already issued token keeps its original expiration. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
 
 For an SSH or headless session, opt in to hosted code entry:
 
@@ -47,9 +62,11 @@ Check the token again while it remains valid:
 nersc-scitokens token verify
 ```
 
-This verifies the signed JWT locally using the issuer's public JWKS. It checks the signature, issuer, audience, expiry, storage scopes, and NERSC username. It does not call an introspection endpoint, so it cannot detect out-of-band revocation before the token expires.
+This verifies the signed JWT locally using the issuer's public JWKS. It checks the signature, issuer, every expected audience, expiry, all capabilities required by the selected profile, and NERSC username. `token verify` accepts the same profile flags and token paths as `token issue`. It does not call an introspection endpoint, so it cannot detect out-of-band revocation before the token expires.
 
-Use `--token-file PATH` or `TOKEN_FILE` to store the token somewhere else. Use `--issuer URL` or `ISSUER` to select a different NERSC issuer, such as `https://scitokens-dev.nersc.gov/scitokens-server`.
+The reusable `scitokens_cli.tokens.capability_satisfies(granted, required)` matcher permits a storage grant only for the same operation at the required path or a descendant path. It rejects `.` and `..` path segments rather than relying on lexical prefix matching. Development scopes such as `storage.read:/scitokens` satisfy `storage.read:/`; Condor capabilities must match exactly. Library calls to `verify_token` that omit `required_scopes` retain the previous nonempty-scope-only check, while CLI verification always enforces its selected profile.
+
+Use `--token-file PATH` or `TOKEN_FILE` to override the selected profile's token path for both issuance and verification. Use `--issuer URL` or `ISSUER` to select a different NERSC issuer, such as `https://scitokens-dev.nersc.gov/scitokens-server`.
 
 ## Test HTTPS storage access
 
@@ -126,8 +143,8 @@ Uploads stream local files and refuse to replace remote files unless `--force` i
 ## Command reference
 
 ```text
-nersc-scitokens token issue
-nersc-scitokens token verify
+nersc-scitokens token issue [--xrootd] [--htcondor] [--token-file PATH]
+nersc-scitokens token verify [--xrootd] [--htcondor] [--token-file PATH]
 nersc-scitokens xrootd http URL
 nersc-scitokens xrootd throughput URL [--size-gib N] [--decimal-rate]
 nersc-scitokens xrootd native PATH [--keep]

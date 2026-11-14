@@ -3,7 +3,6 @@
 import base64
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import re
 import ssl
@@ -13,8 +12,19 @@ import urllib.request
 DEFAULT_ISSUER = "https://scitokens.nersc.gov/scitokens-server"
 DEFAULT_CLIENT_ID = "nersc-scitokens-cli"
 DEFAULT_AUDIENCE = "https://dtn14.nersc.gov"
+DEFAULT_REQUESTED_SCOPES = "openid wlcg"
+HTCONDOR_CLIENT_ID = "nersc-scitokens-htcondor"
+COMBINED_CLIENT_ID = "nersc-scitokens-combined"
+HTCONDOR_AUDIENCE = "cech.nersc.gov"
+XROOTD_REQUIRED_SCOPES = (
+    "storage.read:/", "storage.create:/", "storage.modify:/",
+)
+HTCONDOR_REQUIRED_SCOPES = ("condor:/READ", "condor:/WRITE")
+COMBINED_REQUIRED_SCOPES = XROOTD_REQUIRED_SCOPES + HTCONDOR_REQUIRED_SCOPES
 DEFAULT_NATIVE_SERVER = "roots://dtn14.nersc.gov"
 DEFAULT_TOKEN_FILE = Path.home() / ".xrootd" / "nersc" / "token"
+HTCONDOR_TOKEN_FILE = Path.home() / ".condor" / "nersc" / "token"
+COMBINED_TOKEN_FILE = Path.home() / ".scitokens" / "nersc" / "token"
 MAX_RESPONSE_BYTES = 1_048_576
 
 

@@ -1,7 +1,7 @@
 """Click arguments and Rich output for issuer and transfer checks."""
 
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import wraps
 import json
@@ -17,9 +17,20 @@ from tqdm import tqdm
 
 from . import __version__
 from .config import (
+    COMBINED_CLIENT_ID,
+    COMBINED_REQUIRED_SCOPES,
+    COMBINED_TOKEN_FILE,
+    DEFAULT_AUDIENCE,
+    DEFAULT_CLIENT_ID,
     DEFAULT_ISSUER,
     DEFAULT_NATIVE_SERVER,
+    DEFAULT_REQUESTED_SCOPES,
     DEFAULT_TOKEN_FILE,
+    HTCONDOR_AUDIENCE,
+    HTCONDOR_CLIENT_ID,
+    HTCONDOR_REQUIRED_SCOPES,
+    HTCONDOR_TOKEN_FILE,
+    XROOTD_REQUIRED_SCOPES,
     CliError,
 )
 from .tokens import issue_token, verify_token
@@ -35,6 +46,46 @@ from .transfers import (
     test_http_transfer,
     test_native_transfer,
 )
+
+
+@dataclass(frozen=True)
+class TokenProfile:
+    client_id: str
+    requested_scopes: str
+    required_scopes: tuple[str, ...]
+    expected_audiences: tuple[str, ...]
+    token_file: Path
+
+
+XROOTD_TOKEN_PROFILE = TokenProfile(
+    client_id=DEFAULT_CLIENT_ID,
+    requested_scopes=DEFAULT_REQUESTED_SCOPES,
+    required_scopes=XROOTD_REQUIRED_SCOPES,
+    expected_audiences=(DEFAULT_AUDIENCE,),
+    token_file=DEFAULT_TOKEN_FILE,
+)
+HTCONDOR_TOKEN_PROFILE = TokenProfile(
+    client_id=HTCONDOR_CLIENT_ID,
+    requested_scopes="openid",
+    required_scopes=HTCONDOR_REQUIRED_SCOPES,
+    expected_audiences=(HTCONDOR_AUDIENCE,),
+    token_file=HTCONDOR_TOKEN_FILE,
+)
+COMBINED_TOKEN_PROFILE = TokenProfile(
+    client_id=COMBINED_CLIENT_ID,
+    requested_scopes="openid",
+    required_scopes=COMBINED_REQUIRED_SCOPES,
+    expected_audiences=(DEFAULT_AUDIENCE, HTCONDOR_AUDIENCE),
+    token_file=COMBINED_TOKEN_FILE,
+)
+
+
+def select_token_profile(*, xrootd=False, htcondor=False):
+    if xrootd and htcondor:
+        return COMBINED_TOKEN_PROFILE
+    if htcondor:
+        return HTCONDOR_TOKEN_PROFILE
+    return XROOTD_TOKEN_PROFILE
 
 
 def issuer_options(function):
@@ -60,6 +111,28 @@ def token_file_option(function):
         envvar="TOKEN_FILE",
         show_default=True,
         help="Read or write the token without printing its value.",
+    )(function)
+
+
+def profile_token_file_option(function):
+    return click.option(
+        "--token-file",
+        type=click.Path(path_type=Path),
+        envvar="TOKEN_FILE",
+        help="Read or write the token; defaults to the selected service profile.",
+    )(function)
+
+
+def token_profile_options(function):
+    function = click.option(
+        "--htcondor",
+        is_flag=True,
+        help="Use the HTCondor public client, audience, capabilities, and token path.",
+    )(function)
+    return click.option(
+        "--xrootd",
+        is_flag=True,
+        help="Use XRootD explicitly; combine with --htcondor for both services.",
     )(function)
 
 
@@ -104,7 +177,8 @@ def token():
 
 @token.command()
 @issuer_options
-@token_file_option
+@profile_token_file_option
+@token_profile_options
 @click.option(
     "--no-browser", is_flag=True, help="Print the login URL without opening a browser."
 )
@@ -115,8 +189,13 @@ def token():
 )
 @click.pass_obj
 @handle_errors
-def issue(console, issuer, ca_file, token_file, no_browser, paste_code):
+def issue(
+    console, issuer, ca_file, token_file, xrootd, htcondor, no_browser, paste_code
+):
     """Run the interactive Globus token flow."""
+    profile = select_token_profile(xrootd=xrootd, htcondor=htcondor)
+    token_file = token_file or profile.token_file
+
     def show_url(url):
         console.print("Authenticate with Globus and your NERSC identity:")
         console.print(Text(url), soft_wrap=True)
@@ -125,6 +204,10 @@ def issue(console, issuer, ca_file, token_file, no_browser, paste_code):
         issuer,
         token_file,
         ca_file=ca_file,
+        expected_audience=profile.expected_audiences,
+        required_scopes=profile.required_scopes,
+        client_id=profile.client_id,
+        requested_scopes=profile.requested_scopes,
         no_browser=no_browser or paste_code,
         paste_code=paste_code,
         show_url=show_url,
@@ -140,13 +223,25 @@ def issue(console, issuer, ca_file, token_file, no_browser, paste_code):
 
 @token.command()
 @issuer_options
-@token_file_option
+@profile_token_file_option
+@token_profile_options
 @click.pass_obj
 @handle_errors
-def verify(console, issuer, ca_file, token_file):
+def verify(console, issuer, ca_file, token_file, xrootd, htcondor):
     """Verify the signed JWT using the issuer's public JWKS."""
-    result = verify_token(issuer, token_file, ca_file=ca_file)
-    checks = ["JWT signature and registered claims"]
+    profile = select_token_profile(xrootd=xrootd, htcondor=htcondor)
+    token_file = token_file or profile.token_file
+    result = verify_token(
+        issuer,
+        token_file,
+        ca_file=ca_file,
+        expected_audience=profile.expected_audiences,
+        required_scopes=profile.required_scopes,
+    )
+    checks = [
+        "JWT signature and registered claims",
+        "Required audiences and capabilities",
+    ]
     console.print(Panel(
         "\n".join(f"PASS: {check}" for check in checks),
         title="Token verification",

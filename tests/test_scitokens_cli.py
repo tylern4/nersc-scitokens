@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,41 @@ class CliTests(unittest.TestCase):
         self.console = Console(
             file=self.stream, force_terminal=False, color_system=None, width=100
         )
+
+    def invoke_issue(self, *options):
+        issued = IssuedToken(claims={}, output=Path("synthetic-token"))
+        with patch("scitokens_cli.cli.issue_token", return_value=issued) as issue:
+            status = main(
+                ["token", "issue", *options, "--no-browser"],
+                console=self.console,
+            )
+        self.assertEqual(status, 0)
+        return issue.call_args
+
+    def invoke_verify(self, *options):
+        verified = VerificationResult(
+            claims={"exp": 123},
+            expected_audience="https://dtn14.nersc.gov",
+        )
+        with patch("scitokens_cli.cli.verify_token", return_value=verified) as verify:
+            status = main(
+                ["token", "verify", *options], console=self.console
+            )
+        self.assertEqual(status, 0)
+        return verify.call_args
+
+    @staticmethod
+    def profile_arguments(call):
+        return {
+            "token_file": call.args[1],
+            **{
+                key: call.kwargs[key]
+                for key in (
+                    "client_id", "requested_scopes", "required_scopes",
+                    "expected_audience",
+                )
+            },
+        }
 
     def test_issue_calls_library_directly_and_prints_no_token(self):
         issued = IssuedToken(
@@ -100,6 +136,97 @@ class CliTests(unittest.TestCase):
         self.assertTrue(issue.call_args.kwargs["no_browser"])
         self.assertTrue(issue.call_args.kwargs["paste_code"])
 
+    def test_default_and_explicit_xrootd_issue_profiles_are_equivalent(self):
+        default = self.profile_arguments(self.invoke_issue())
+        explicit = self.profile_arguments(self.invoke_issue("--xrootd"))
+        expected = {
+            "client_id": "nersc-scitokens-cli",
+            "requested_scopes": "openid wlcg",
+            "required_scopes": (
+                "storage.read:/", "storage.create:/", "storage.modify:/",
+            ),
+            "expected_audience": ("https://dtn14.nersc.gov",),
+            "token_file": Path.home() / ".xrootd" / "nersc" / "token",
+        }
+        self.assertEqual(default, expected)
+        self.assertEqual(explicit, expected)
+
+    def test_htcondor_and_combined_issue_profiles(self):
+        cases = (
+            (
+                ("--htcondor",),
+                {
+                    "client_id": "nersc-scitokens-htcondor",
+                    "requested_scopes": "openid",
+                    "required_scopes": ("condor:/READ", "condor:/WRITE"),
+                    "expected_audience": ("cech.nersc.gov",),
+                    "token_file": Path.home() / ".condor" / "nersc" / "token",
+                },
+            ),
+            (
+                ("--xrootd", "--htcondor"),
+                {
+                    "client_id": "nersc-scitokens-combined",
+                    "requested_scopes": "openid",
+                    "required_scopes": (
+                        "storage.read:/", "storage.create:/", "storage.modify:/",
+                        "condor:/READ", "condor:/WRITE",
+                    ),
+                    "expected_audience": (
+                        "https://dtn14.nersc.gov", "cech.nersc.gov",
+                    ),
+                    "token_file": Path.home() / ".scitokens" / "nersc" / "token",
+                },
+            ),
+        )
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                self.assertEqual(
+                    self.profile_arguments(self.invoke_issue(*flags)), expected
+                )
+
+    def test_verify_flags_select_matching_profiles_and_default_to_xrootd(self):
+        default = self.invoke_verify()
+        explicit = self.invoke_verify("--xrootd")
+        htcondor = self.invoke_verify("--htcondor")
+        combined = self.invoke_verify("--htcondor", "--xrootd")
+        self.assertEqual(default.args[1], Path.home() / ".xrootd/nersc/token")
+        self.assertEqual(default.kwargs["expected_audience"], (
+            "https://dtn14.nersc.gov",
+        ))
+        self.assertEqual(default.kwargs["required_scopes"], (
+            "storage.read:/", "storage.create:/", "storage.modify:/",
+        ))
+        self.assertEqual(default, explicit)
+        self.assertEqual(htcondor.args[1], Path.home() / ".condor/nersc/token")
+        self.assertEqual(htcondor.kwargs["expected_audience"], ("cech.nersc.gov",))
+        self.assertEqual(htcondor.kwargs["required_scopes"], (
+            "condor:/READ", "condor:/WRITE",
+        ))
+        self.assertEqual(combined.args[1], Path.home() / ".scitokens/nersc/token")
+        self.assertEqual(combined.kwargs["expected_audience"], (
+            "https://dtn14.nersc.gov", "cech.nersc.gov",
+        ))
+        self.assertEqual(combined.kwargs["required_scopes"], (
+            "storage.read:/", "storage.create:/", "storage.modify:/",
+            "condor:/READ", "condor:/WRITE",
+        ))
+
+    def test_token_file_environment_and_explicit_options_override_profile(self):
+        with patch.dict(os.environ, {"TOKEN_FILE": "environment-token"}):
+            issue = self.invoke_issue("--htcondor", "--xrootd")
+            verify = self.invoke_verify("--htcondor", "--xrootd")
+            explicit_issue = self.invoke_issue(
+                "--htcondor", "--token-file", "explicit-token"
+            )
+            explicit_verify = self.invoke_verify(
+                "--htcondor", "--token-file", "explicit-token"
+            )
+        self.assertEqual(issue.args[1], Path("environment-token"))
+        self.assertEqual(verify.args[1], Path("environment-token"))
+        self.assertEqual(explicit_issue.args[1], Path("explicit-token"))
+        self.assertEqual(explicit_verify.args[1], Path("explicit-token"))
+
     def test_verify_uses_direct_function_for_local_jwt_verification(self):
         verified = VerificationResult(
             claims={
@@ -117,6 +244,10 @@ class CliTests(unittest.TestCase):
         verify.assert_called_once_with(
             "https://issuer.invalid", Path("synthetic-token"),
             ca_file="synthetic-ca.pem",
+            expected_audience=("https://dtn14.nersc.gov",),
+            required_scopes=(
+                "storage.read:/", "storage.create:/", "storage.modify:/",
+            ),
         )
         output = self.stream.getvalue()
         self.assertIn("JWT signature and registered claims", output)
@@ -131,6 +262,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, 0)
         transfer.assert_called_once_with(url, Path("synthetic-token"), ca_file=None)
         self.assertIn("delete", self.stream.getvalue())
+
+    def test_xrootd_transfer_keeps_original_default_token_path(self):
+        url = "https://dtn14.nersc.gov/synthetic"
+        result = TransferResult("http", url + "/random.txt", ("create", "delete"))
+        with patch("scitokens_cli.cli.test_http_transfer", return_value=result) as transfer:
+            status = main(["xrootd", "http", url], console=self.console)
+        self.assertEqual(status, 0)
+        transfer.assert_called_once_with(
+            url, Path.home() / ".xrootd" / "nersc" / "token", ca_file=None
+        )
 
     def test_http_throughput_passes_size_and_reports_bandwidth(self):
         url = "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/tylern"

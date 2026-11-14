@@ -15,6 +15,7 @@ import urllib.parse
 from scitokens_cli.config import DEFAULT_TOKEN_FILE, read_token
 from scitokens_cli.tokens import (
     VerificationResult,
+    capability_satisfies,
     exchange_code,
     issue_token,
     verify_token,
@@ -73,6 +74,46 @@ class TokenTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def verify_claims(
+        self, claims, *, expected_audience="https://dtn14.nersc.gov",
+        required_scopes=None,
+    ):
+        jwk = {
+            "kid": "synthetic-key", "kty": "RSA", "alg": "RS256",
+            "use": "sig", "n": "AQAB", "e": "AQAB",
+        }
+        opener = QueueOpener(json_response({"keys": [jwk]}))
+        pyjwk = Mock()
+        pyjwk.key = "synthetic-public-key"
+        with (
+            patch(
+                "scitokens_cli.tokens.jwt.get_unverified_header",
+                return_value={"kid": "synthetic-key"},
+            ),
+            patch("scitokens_cli.tokens.jwt.PyJWK.from_dict", return_value=pyjwk),
+            patch("scitokens_cli.tokens.jwt.decode", return_value=claims) as decode,
+        ):
+            result = verify_token(
+                "https://issuer.invalid",
+                self.token_file,
+                expected_audience=expected_audience,
+                required_scopes=required_scopes,
+                opener=opener,
+            )
+        return result, decode
+
+    @staticmethod
+    def valid_claims(audience, scope):
+        return {
+            "iss": "https://issuer.invalid",
+            "sub": "synthetic-user",
+            "nersc_username": "synthetic-login",
+            "aud": audience,
+            "scope": scope,
+            "iat": 100,
+            "exp": 2_000_000_000,
+        }
 
     def test_public_exchange_uses_pkce_without_client_authentication(self):
         opener = QueueOpener(json_response({
@@ -165,6 +206,86 @@ class TokenTests(unittest.TestCase):
         self.assertIn(
             "nersc_username", decode.call_args.kwargs["options"]["require"]
         )
+
+    def test_combined_verification_requires_all_audiences_and_capabilities(self):
+        from scitokens_cli.config import CliError
+
+        audiences = ("https://dtn14.nersc.gov", "cech.nersc.gov")
+        required = (
+            "storage.read:/", "storage.create:/", "storage.modify:/",
+            "condor:/READ", "condor:/WRITE",
+        )
+        issued = {
+            "storage.read:/": "storage.read:/scitokens",
+            "storage.create:/": "storage.create:/scitokens",
+            "storage.modify:/": "storage.modify:/scitokens",
+            "condor:/READ": "condor:/READ",
+            "condor:/WRITE": "condor:/WRITE",
+        }
+        claims = self.valid_claims(
+            list(audiences), "openid " + " ".join(issued.values())
+        )
+        result, decode = self.verify_claims(
+            claims, expected_audience=audiences, required_scopes=required
+        )
+        self.assertEqual(
+            result.expected_audience,
+            "https://dtn14.nersc.gov, cech.nersc.gov",
+        )
+        self.assertEqual(decode.call_args.kwargs["audience"], audiences)
+
+        for audience in audiences:
+            with self.subTest(only_audience=audience):
+                partial = self.valid_claims(audience, claims["scope"])
+                with self.assertRaisesRegex(CliError, "every expected audience"):
+                    self.verify_claims(
+                        partial,
+                        expected_audience=audiences,
+                        required_scopes=required,
+                    )
+
+        for missing in required:
+            with self.subTest(missing_capability=missing):
+                scope = " ".join(
+                    value for key, value in issued.items() if key != missing
+                )
+                partial = self.valid_claims(list(audiences), scope)
+                with self.assertRaisesRegex(CliError, "missing required capabilities"):
+                    self.verify_claims(
+                        partial,
+                        expected_audience=audiences,
+                        required_scopes=required,
+                    )
+
+    def test_capability_matcher_uses_paths_only_for_the_same_storage_operation(self):
+        cases = (
+            ("storage.read:/", "storage.read:/", True),
+            ("storage.read:/scitokens", "storage.read:/", True),
+            ("storage.create:/scitokens/nested", "storage.create:/", True),
+            ("storage.read:/scitokens/nested", "storage.read:/scitokens", True),
+            ("storage.modify:/scitokens", "storage.modify:/", True),
+            ("storage.read:/scitokens/../other", "storage.read:/scitokens", False),
+            ("storage.read:/../other", "storage.read:/", False),
+            (
+                "storage.create:/scitokens/./nested/../../other",
+                "storage.create:/scitokens",
+                False,
+            ),
+            ("storage.read:/scitokens/../other", "storage.read:/scitokens/../other", False),
+            ("storage.create:/scitokens", "storage.read:/", False),
+            ("condor:/read", "condor:/READ", False),
+            ("condor:/READ", "condor:/READ", True),
+            ("storage.read:/scitokens-other", "storage.read:/scitokens", False),
+            ("storage.read:scitokens", "storage.read:/", False),
+        )
+        for granted, required, expected in cases:
+            with self.subTest(granted=granted, required=required):
+                self.assertEqual(capability_satisfies(granted, required), expected)
+
+    def test_verification_without_required_scopes_accepts_other_nonempty_scopes(self):
+        claims = self.valid_claims("https://dtn14.nersc.gov", "read:/synthetic")
+        result, _decode = self.verify_claims(claims, required_scopes=None)
+        self.assertEqual(result.claims["scope"], "read:/synthetic")
 
     def test_jwks_verification_rejects_missing_or_unsafe_nersc_username(self):
         from scitokens_cli.config import CliError
@@ -266,6 +387,7 @@ class TokenTests(unittest.TestCase):
             urllib.parse.urlsplit(shown["url"]).query
         )
         self.assertEqual(authorization_query["client_id"], ["synthetic-client"])
+        self.assertEqual(authorization_query["scope"], ["openid wlcg"])
         self.assertEqual(
             authorization_query["redirect_uri"], ["http://127.0.0.1:8765/callback"]
         )
@@ -276,7 +398,7 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(verify.call_args.args[:2], (issuer, token))
         browser.assert_called_once_with(shown["url"])
 
-    def issue_with_pasted_input(self, read_callback):
+    def issue_with_pasted_input(self, read_callback, **profile_options):
         issuer = "https://issuer.invalid/scitokens-server"
         claims = {
             "iss": issuer, "sub": "synthetic-user",
@@ -301,6 +423,7 @@ class TokenTests(unittest.TestCase):
                 open_browser=browser,
                 server_factory=server_factory,
                 read_callback=read_callback,
+                **profile_options,
             )
         browser.assert_not_called()
         server_factory.assert_not_called()
@@ -326,6 +449,23 @@ class TokenTests(unittest.TestCase):
         self.assertIn("state", urllib.parse.parse_qs(
             urllib.parse.urlsplit(shown["url"]).query
         ))
+
+    def test_authorization_requests_use_selected_public_clients_and_scopes(self):
+        for client_id in (
+            "nersc-scitokens-htcondor", "nersc-scitokens-combined",
+        ):
+            with self.subTest(client_id=client_id):
+                shown, exchange = self.issue_with_pasted_input(
+                    lambda prompt: "JBSWY3DPEBLW64TMMQ",
+                    client_id=client_id,
+                    requested_scopes="openid",
+                )
+                query = urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(shown["url"]).query
+                )
+                self.assertEqual(query["client_id"], [client_id])
+                self.assertEqual(query["scope"], ["openid"])
+                self.assertEqual(exchange.call_args.kwargs["client_id"], client_id)
 
     def test_paste_code_rejects_empty_input_without_token_exchange(self):
         from scitokens_cli.config import CliError
@@ -426,6 +566,48 @@ class TokenTests(unittest.TestCase):
                 client_id="synthetic-client",
                 no_browser=True, show_url=lambda url: shown.update(url=url),
                 server_factory=FakeOAuthServer,
+            )
+        self.assertEqual(self.token_file.read_text().strip(), "original-token")
+
+    def test_missing_required_capability_does_not_save_issued_token(self):
+        from scitokens_cli.config import CliError
+
+        claims = self.valid_claims(
+            "https://dtn14.nersc.gov",
+            "storage.read:/scitokens storage.create:/scitokens",
+        )
+        jwk = {
+            "kid": "synthetic-key", "kty": "RSA", "alg": "RS256",
+            "use": "sig", "n": "AQAB", "e": "AQAB",
+        }
+        pyjwk = Mock()
+        pyjwk.key = "synthetic-public-key"
+        opener = QueueOpener(json_response({"keys": [jwk]}))
+        self.token_file.write_text("original-token\n", encoding="ascii")
+        with (
+            patch(
+                "scitokens_cli.tokens.exchange_code",
+                return_value="synthetic-access-token",
+            ),
+            patch(
+                "scitokens_cli.tokens.jwt.get_unverified_header",
+                return_value={"kid": "synthetic-key"},
+            ),
+            patch("scitokens_cli.tokens.jwt.PyJWK.from_dict", return_value=pyjwk),
+            patch("scitokens_cli.tokens.jwt.decode", return_value=claims),
+            self.assertRaisesRegex(CliError, "missing required capabilities"),
+        ):
+            issue_token(
+                "https://issuer.invalid",
+                self.token_file,
+                expected_audience="https://dtn14.nersc.gov",
+                required_scopes=(
+                    "storage.read:/", "storage.create:/", "storage.modify:/",
+                ),
+                paste_code=True,
+                show_url=Mock(),
+                read_callback=Mock(return_value="JBSWY3DPEBLW64TMMQ"),
+                opener=opener,
             )
         self.assertEqual(self.token_file.read_text().strip(), "original-token")
 
