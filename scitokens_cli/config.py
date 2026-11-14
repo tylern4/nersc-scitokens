@@ -22,9 +22,10 @@ XROOTD_REQUIRED_SCOPES = (
 HTCONDOR_REQUIRED_SCOPES = ("condor:/READ", "condor:/WRITE")
 COMBINED_REQUIRED_SCOPES = XROOTD_REQUIRED_SCOPES + HTCONDOR_REQUIRED_SCOPES
 DEFAULT_NATIVE_SERVER = "roots://dtn14.nersc.gov"
-DEFAULT_TOKEN_FILE = Path.home() / ".xrootd" / "nersc" / "token"
-HTCONDOR_TOKEN_FILE = Path.home() / ".condor" / "nersc" / "token"
-COMBINED_TOKEN_FILE = Path.home() / ".scitokens" / "nersc" / "token"
+DEFAULT_TOKEN_DIR = Path.home() / ".nersc"
+DEFAULT_TOKEN_FILE = DEFAULT_TOKEN_DIR / "xrootd"
+HTCONDOR_TOKEN_FILE = DEFAULT_TOKEN_DIR / "condor"
+COMBINED_TOKEN_FILE = DEFAULT_TOKEN_DIR / "scitoken"
 MAX_RESPONSE_BYTES = 1_048_576
 
 

@@ -612,14 +612,12 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(self.token_file.read_text().strip(), "original-token")
 
     def test_default_token_location_and_tilde_expansion(self):
-        self.assertEqual(
-            DEFAULT_TOKEN_FILE, Path.home() / ".xrootd" / "nersc" / "token"
-        )
+        self.assertEqual(DEFAULT_TOKEN_FILE, Path.home() / ".nersc" / "xrootd")
         with patch.dict(os.environ, {"HOME": self.temporary.name}):
-            token_path = Path("~/.xrootd/nersc/token")
+            token_path = Path("~/.nersc/xrootd")
             write_private_token(token_path, "synthetic-home-token")
             self.assertEqual(read_token(token_path), "synthetic-home-token")
-            resolved = Path(self.temporary.name) / ".xrootd" / "nersc" / "token"
+            resolved = Path(self.temporary.name) / ".nersc" / "xrootd"
             self.assertEqual(resolved.read_text().strip(), "synthetic-home-token")
             self.assertEqual(stat.S_IMODE(resolved.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(resolved.parent.stat().st_mode), 0o700)

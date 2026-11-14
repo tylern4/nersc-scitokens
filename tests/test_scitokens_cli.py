@@ -146,7 +146,7 @@ class CliTests(unittest.TestCase):
                 "storage.read:/", "storage.create:/", "storage.modify:/",
             ),
             "expected_audience": ("https://dtn14.nersc.gov",),
-            "token_file": Path.home() / ".xrootd" / "nersc" / "token",
+            "token_file": Path.home() / ".nersc" / "xrootd",
         }
         self.assertEqual(default, expected)
         self.assertEqual(explicit, expected)
@@ -160,7 +160,7 @@ class CliTests(unittest.TestCase):
                     "requested_scopes": "openid",
                     "required_scopes": ("condor:/READ", "condor:/WRITE"),
                     "expected_audience": ("cech.nersc.gov",),
-                    "token_file": Path.home() / ".condor" / "nersc" / "token",
+                    "token_file": Path.home() / ".nersc" / "condor",
                 },
             ),
             (
@@ -175,7 +175,7 @@ class CliTests(unittest.TestCase):
                     "expected_audience": (
                         "https://dtn14.nersc.gov", "cech.nersc.gov",
                     ),
-                    "token_file": Path.home() / ".scitokens" / "nersc" / "token",
+                    "token_file": Path.home() / ".nersc" / "scitoken",
                 },
             ),
         )
@@ -190,7 +190,7 @@ class CliTests(unittest.TestCase):
         explicit = self.invoke_verify("--xrootd")
         htcondor = self.invoke_verify("--htcondor")
         combined = self.invoke_verify("--htcondor", "--xrootd")
-        self.assertEqual(default.args[1], Path.home() / ".xrootd/nersc/token")
+        self.assertEqual(default.args[1], Path.home() / ".nersc/xrootd")
         self.assertEqual(default.kwargs["expected_audience"], (
             "https://dtn14.nersc.gov",
         ))
@@ -198,12 +198,12 @@ class CliTests(unittest.TestCase):
             "storage.read:/", "storage.create:/", "storage.modify:/",
         ))
         self.assertEqual(default, explicit)
-        self.assertEqual(htcondor.args[1], Path.home() / ".condor/nersc/token")
+        self.assertEqual(htcondor.args[1], Path.home() / ".nersc/condor")
         self.assertEqual(htcondor.kwargs["expected_audience"], ("cech.nersc.gov",))
         self.assertEqual(htcondor.kwargs["required_scopes"], (
             "condor:/READ", "condor:/WRITE",
         ))
-        self.assertEqual(combined.args[1], Path.home() / ".scitokens/nersc/token")
+        self.assertEqual(combined.args[1], Path.home() / ".nersc/scitoken")
         self.assertEqual(combined.kwargs["expected_audience"], (
             "https://dtn14.nersc.gov", "cech.nersc.gov",
         ))
@@ -263,14 +263,14 @@ class CliTests(unittest.TestCase):
         transfer.assert_called_once_with(url, Path("synthetic-token"), ca_file=None)
         self.assertIn("delete", self.stream.getvalue())
 
-    def test_xrootd_transfer_keeps_original_default_token_path(self):
+    def test_xrootd_transfer_uses_shared_default_token_directory(self):
         url = "https://dtn14.nersc.gov/synthetic"
         result = TransferResult("http", url + "/random.txt", ("create", "delete"))
         with patch("scitokens_cli.cli.test_http_transfer", return_value=result) as transfer:
             status = main(["xrootd", "http", url], console=self.console)
         self.assertEqual(status, 0)
         transfer.assert_called_once_with(
-            url, Path.home() / ".xrootd" / "nersc" / "token", ca_file=None
+            url, Path.home() / ".nersc" / "xrootd", ca_file=None
         )
 
     def test_http_throughput_passes_size_and_reports_bandwidth(self):

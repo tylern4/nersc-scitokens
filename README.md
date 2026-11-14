@@ -31,9 +31,9 @@ Select exactly the public-client profile needed. With no service flag, both `tok
 
 | Selection | Public client | Requested OAuth scopes | Required capabilities | Expected audience | Default token path |
 | --- | --- | --- | --- | --- | --- |
-| default or `--xrootd` | `nersc-scitokens-cli` | `openid wlcg` | `storage.read:/ storage.create:/ storage.modify:/` | `https://dtn14.nersc.gov` | `~/.xrootd/nersc/token` |
-| `--htcondor` | `nersc-scitokens-htcondor` | `openid` | `condor:/READ condor:/WRITE` | `cech.nersc.gov` | `~/.condor/nersc/token` |
-| `--xrootd --htcondor` | `nersc-scitokens-combined` | `openid` | All five above | Both audiences above | `~/.scitokens/nersc/token` |
+| default or `--xrootd` | `nersc-scitokens-cli` | `openid wlcg` | `storage.read:/ storage.create:/ storage.modify:/` | `https://dtn14.nersc.gov` | `~/.nersc/xrootd` |
+| `--htcondor` | `nersc-scitokens-htcondor` | `openid` | `condor:/READ condor:/WRITE` | `cech.nersc.gov` | `~/.nersc/condor` |
+| `--xrootd --htcondor` | `nersc-scitokens-combined` | `openid` | All five above | Both audiences above | `~/.nersc/scitoken` |
 
 Issue and verify a combined token with both flags:
 
@@ -113,7 +113,7 @@ Add `--keep` to retain the file for an ownership check. Confirm that its POSIX o
 
 ### Native file operations
 
-These commands use the same library-level default server, `roots://dtn14.nersc.gov`, and the default token file at `~/.xrootd/nersc/token`. Supply absolute storage paths; `--server` overrides the native endpoint when needed.
+These commands use the same library-level default server, `roots://dtn14.nersc.gov`, and the default token file at `~/.nersc/xrootd`. Supply absolute storage paths; `--server` overrides the native endpoint when needed.
 
 ```sh
 work="/global/cfs/cdirs/das/$USER/scitokens-demo"
