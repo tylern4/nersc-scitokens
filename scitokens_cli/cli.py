@@ -201,6 +201,11 @@ def token():
 @profile_token_file_option
 @token_profile_options
 @click.option(
+    "--group",
+    metavar="GROUP",
+    help="Request one administrator-authorized group, for example /dasml.",
+)
+@click.option(
     "--no-browser", is_flag=True, help="Print the login URL without opening a browser."
 )
 @click.option(
@@ -211,9 +216,12 @@ def token():
 @click.pass_obj
 @handle_errors
 def issue(
-    console, issuer, ca_file, token_file, xrootd, htcondor, no_browser, paste_code
+    console, issuer, ca_file, token_file, xrootd, htcondor, group, no_browser,
+    paste_code,
 ):
     """Run the interactive Globus token flow."""
+    if group is not None and htcondor and not xrootd:
+        raise CliError("--group requires the default XRootD or combined profile")
     profile = select_token_profile(
         issuer=issuer, xrootd=xrootd, htcondor=htcondor
     )
@@ -231,6 +239,7 @@ def issue(
         required_scopes=profile.required_scopes,
         client_id=profile.client_id,
         requested_scopes=profile.requested_scopes,
+        group=group,
         no_browser=no_browser or paste_code,
         paste_code=paste_code,
         show_url=show_url,

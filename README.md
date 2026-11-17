@@ -44,6 +44,14 @@ nersc-scitokens token issue --xrootd --htcondor
 nersc-scitokens token verify --xrootd --htcondor
 ```
 
+Tokens have no `wlcg.groups` claim by default. If an administrator has authorized a group for your identity, request it explicitly with the default XRootD or combined profile:
+
+```sh
+nersc-scitokens token issue --group /dasml --token-file ~/.nersc/xrootd-dasml
+```
+
+This adds the standard OAuth scope `wlcg.groups:/dasml`. The issuer checks its own allowlist and rejects an unauthorized group; the flag does not grant membership. The CLI verifies that the signed token contains exactly the requested group. Without `--group`, no group scope is requested and default issuance rejects a returned token if it contains any group claim. Standalone verification and claim output include `wlcg.groups` when it is present. `--group` is not valid for the HTCondor-only profile.
+
 By default, the command opens a browser, starts a loopback listener on `127.0.0.1:8765`, verifies the returned token, and prints selected claims rather than the token itself. `--no-browser` prints the login URL without opening a browser but still requires the loopback listener to receive the callback.
 
 The command creates a missing token directory with mode `0700`; existing directory permissions are left unchanged. No OAuth client secret is required or accepted. The CLI uses the selected registered public client with PKCE. Confirm that `nersc_username` is your NERSC login. Public-client tokens are configured to expire after 11 days; run the command again to get a fresh token. An already issued token keeps its original expiration. Commands detect an expired saved JWT before contacting storage and ask you to issue a new one.
@@ -145,7 +153,7 @@ Uploads stream local files and refuse to replace remote files unless `--force` i
 ## Command reference
 
 ```text
-nersc-scitokens token issue [--xrootd] [--htcondor] [--token-file PATH]
+nersc-scitokens token issue [--xrootd] [--htcondor] [--group GROUP] [--token-file PATH]
 nersc-scitokens token verify [--xrootd] [--htcondor] [--token-file PATH]
 nersc-scitokens xrootd http URL
 nersc-scitokens xrootd throughput URL [--size-gib N] [--decimal-rate]

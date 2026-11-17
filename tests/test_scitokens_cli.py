@@ -150,6 +150,22 @@ class CliTests(unittest.TestCase):
         }
         self.assertEqual(default, expected)
         self.assertEqual(explicit, expected)
+        self.assertIsNone(self.invoke_issue().kwargs["group"])
+
+    def test_issue_group_opts_into_one_authorized_group(self):
+        call = self.invoke_issue("--group", "/dasml")
+        self.assertEqual(call.kwargs["requested_scopes"], "openid wlcg")
+        self.assertEqual(call.kwargs["group"], "/dasml")
+        combined = self.invoke_issue("--xrootd", "--htcondor", "--group", "/dasml")
+        self.assertEqual(combined.kwargs["requested_scopes"], "openid")
+        self.assertEqual(combined.kwargs["group"], "/dasml")
+
+    def test_issue_group_rejects_htcondor_only_profile(self):
+        status = main([
+            "token", "issue", "--htcondor", "--group", "/dasml", "--no-browser",
+        ], console=self.console)
+        self.assertEqual(status, 1)
+        self.assertIn("--group requires", self.stream.getvalue())
 
     def test_htcondor_and_combined_issue_profiles(self):
         cases = (

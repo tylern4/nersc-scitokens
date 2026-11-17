@@ -32,10 +32,25 @@ from .config import (
 )
 
 PRINTABLE_CLAIMS = (
-    "iss", "sub", "nersc_username", "aud", "scope", "wlcg.ver", "iat", "nbf", "exp"
+    "iss", "sub", "nersc_username", "wlcg.groups", "aud", "scope", "wlcg.ver",
+    "iat", "nbf", "exp",
 )
 REDIRECT_URI = "http://127.0.0.1:8765/callback"
 STORAGE_OPERATIONS = frozenset(("read", "create", "modify"))
+GROUP_PATTERN = re.compile(
+    r"/[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\Z"
+)
+
+
+def validate_group(value):
+    """Validate one absolute WLCG group name before putting it in OAuth scope."""
+    if not isinstance(value, str) or GROUP_PATTERN.fullmatch(value) is None:
+        raise CliError("The group must be an absolute name such as /dasml")
+    return value
+
+
+def group_scope(value):
+    return f"wlcg.groups:{validate_group(value)}"
 
 
 def capability_satisfies(granted, required):
@@ -208,6 +223,7 @@ def issue_token(
     required_scopes=None,
     client_id=None,
     requested_scopes=None,
+    group=None,
     no_browser=False,
     paste_code=False,
     show_url=print,
@@ -220,6 +236,9 @@ def issue_token(
     resolved_id = client_id or DEFAULT_CLIENT_ID
     expected_audience = expected_audience or os.getenv("EXPECTED_AUDIENCE", DEFAULT_AUDIENCE)
     requested_scopes = requested_scopes or DEFAULT_REQUESTED_SCOPES
+    if group is not None:
+        group = validate_group(group)
+        requested_scopes = f"{requested_scopes} {group_scope(group)}"
     redirect_uri = hosted_redirect_uri(issuer) if paste_code else REDIRECT_URI
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -294,15 +313,13 @@ def issue_token(
         token,
         expected_audience=expected_audience,
         required_scopes=required_scopes,
+        required_group=group,
+        require_no_group=group is None,
         opener=network,
     )
     output = Path(output).expanduser()
     write_private_token(output, token)
-    printable = {
-        key: verified.claims.get(key)
-        for key in ("iss", "sub", "nersc_username", "aud", "scope", "exp")
-    }
-    return IssuedToken(claims=printable, output=output)
+    return IssuedToken(claims=verified.claims, output=output)
 
 
 def get_jwks(issuer, opener):
@@ -321,7 +338,8 @@ def get_jwks(issuer, opener):
 
 
 def verify_jwt(
-    issuer, token, *, expected_audience, opener, required_scopes=None
+    issuer, token, *, expected_audience, opener, required_scopes=None,
+    required_group=None, require_no_group=False,
 ):
     """Verify a token's RS256 signature, registered claims, and current validity."""
     audiences = _expected_audiences(expected_audience)
@@ -362,6 +380,18 @@ def verify_jwt(
             or re.fullmatch(r"[A-Za-z0-9._-]+", nersc_username) is None
         ):
             raise CliError("The token has no valid NERSC local username")
+        groups = claims.get("wlcg.groups", [])
+        if (
+            not isinstance(groups, list)
+            or any(GROUP_PATTERN.fullmatch(item) is None for item in groups
+                   if isinstance(item, str))
+            or any(not isinstance(item, str) for item in groups)
+        ):
+            raise CliError("The token has an invalid wlcg.groups claim")
+        if require_no_group and "wlcg.groups" in claims:
+            raise CliError("Default token issuance does not allow a group claim")
+        if required_group is not None and groups != [validate_group(required_group)]:
+            raise CliError("The token does not contain exactly the requested group")
         token_audience = claims["aud"]
         actual_audiences = (
             (token_audience,) if isinstance(token_audience, str) else token_audience
@@ -388,6 +418,8 @@ def verify_token(
     ca_file=None,
     expected_audience=None,
     required_scopes=None,
+    required_group=None,
+    require_no_group=False,
     opener=None,
 ):
     issuer = validate_issuer(issuer)
@@ -399,5 +431,7 @@ def verify_token(
         token,
         expected_audience=expected_audience,
         required_scopes=required_scopes,
+        required_group=required_group,
+        require_no_group=require_no_group,
         opener=opener,
     )

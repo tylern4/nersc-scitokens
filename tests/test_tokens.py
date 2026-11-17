@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import urllib.error
 import urllib.parse
 
-from scitokens_cli.config import DEFAULT_TOKEN_FILE, read_token
+from scitokens_cli.config import CliError, DEFAULT_TOKEN_FILE, read_token
 from scitokens_cli.tokens import (
     VerificationResult,
     capability_satisfies,
@@ -77,7 +77,7 @@ class TokenTests(unittest.TestCase):
 
     def verify_claims(
         self, claims, *, expected_audience="dtn.nersc.gov",
-        required_scopes=None,
+        required_scopes=None, required_group=None, require_no_group=False,
     ):
         jwk = {
             "kid": "synthetic-key", "kty": "RSA", "alg": "RS256",
@@ -99,6 +99,8 @@ class TokenTests(unittest.TestCase):
                 self.token_file,
                 expected_audience=expected_audience,
                 required_scopes=required_scopes,
+                required_group=required_group,
+                require_no_group=require_no_group,
                 opener=opener,
             )
         return result, decode
@@ -287,6 +289,41 @@ class TokenTests(unittest.TestCase):
         result, _decode = self.verify_claims(claims, required_scopes=None)
         self.assertEqual(result.claims["scope"], "read:/synthetic")
 
+    def test_group_verification_requires_exact_requested_membership(self):
+        claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
+        claims["wlcg.groups"] = ["/dasml"]
+        result, _decode = self.verify_claims(claims, required_group="/dasml")
+        self.assertEqual(result.claims["wlcg.groups"], ["/dasml"])
+        for groups in ([], ["/other"], ["/dasml", "/other"]):
+            with self.subTest(groups=groups):
+                claims["wlcg.groups"] = groups
+                with self.assertRaisesRegex(CliError, "exactly the requested group"):
+                    self.verify_claims(claims, required_group="/dasml")
+
+    def test_default_issuance_rejects_any_group_claim(self):
+        claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
+        result, _decode = self.verify_claims(claims, require_no_group=True)
+        self.assertNotIn("wlcg.groups", result.claims)
+        for groups in ([], ["/dasml"], ["/dasml", "/other"]):
+            with self.subTest(groups=groups):
+                claims["wlcg.groups"] = groups
+                with self.assertRaisesRegex(CliError, "does not allow a group claim"):
+                    self.verify_claims(claims, require_no_group=True)
+
+    def test_standalone_verification_accepts_valid_group_claims(self):
+        claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
+        claims["wlcg.groups"] = ["/dasml", "/other"]
+        result, _decode = self.verify_claims(claims)
+        self.assertEqual(result.claims["wlcg.groups"], ["/dasml", "/other"])
+
+    def test_group_verification_rejects_malformed_claims(self):
+        for groups in ("/dasml", ["/bad group"], [1], [None]):
+            with self.subTest(groups=groups):
+                claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
+                claims["wlcg.groups"] = groups
+                with self.assertRaisesRegex(CliError, "invalid wlcg.groups"):
+                    self.verify_claims(claims)
+
     def test_jwks_verification_rejects_missing_or_unsafe_nersc_username(self):
         from scitokens_cli.config import CliError
 
@@ -396,6 +433,8 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(exchange.call_args.kwargs["client_id"], "synthetic-client")
         self.assertEqual(exchange.call_args.args[1], "synthetic-code")
         self.assertEqual(verify.call_args.args[:2], (issuer, token))
+        self.assertIsNone(verify.call_args.kwargs["required_group"])
+        self.assertTrue(verify.call_args.kwargs["require_no_group"])
         browser.assert_called_once_with(shown["url"])
 
     def issue_with_pasted_input(self, read_callback, **profile_options):
@@ -414,7 +453,7 @@ class TokenTests(unittest.TestCase):
         server_factory = Mock()
         with (
             patch("scitokens_cli.tokens.exchange_code", return_value=token) as exchange,
-            patch("scitokens_cli.tokens.verify_jwt", return_value=verified),
+            patch("scitokens_cli.tokens.verify_jwt", return_value=verified) as verify,
         ):
             issue_token(
                 issuer, self.token_file,
@@ -439,7 +478,7 @@ class TokenTests(unittest.TestCase):
             exchange.call_args.kwargs["redirect_uri"],
             "https://issuer.invalid/scitokens-server/complete",
         )
-        return shown, exchange
+        return {**shown, "verify_kwargs": verify.call_args.kwargs}, exchange
 
     def test_paste_code_uses_hosted_code_without_browser_or_listener(self):
         shown, exchange = self.issue_with_pasted_input(
@@ -466,6 +505,28 @@ class TokenTests(unittest.TestCase):
                 self.assertEqual(query["client_id"], [client_id])
                 self.assertEqual(query["scope"], ["openid"])
                 self.assertEqual(exchange.call_args.kwargs["client_id"], client_id)
+
+    def test_group_adds_standard_scope_and_requires_signed_group(self):
+        shown, _exchange = self.issue_with_pasted_input(
+            lambda prompt: "JBSWY3DPEBLW64TMMQ", group="/dasml"
+        )
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(shown["url"]).query)
+        self.assertEqual(query["scope"], ["openid wlcg wlcg.groups:/dasml"])
+        self.assertEqual(shown["verify_kwargs"]["required_group"], "/dasml")
+        self.assertFalse(shown["verify_kwargs"]["require_no_group"])
+
+    def test_invalid_group_is_rejected_before_authorization(self):
+        for group in ("dasml", "/bad group", "/dasml/other value", ""):
+            with (
+                self.subTest(group=group),
+                patch("scitokens_cli.tokens.exchange_code") as exchange,
+                self.assertRaisesRegex(CliError, "absolute name"),
+            ):
+                issue_token(
+                    "https://issuer.invalid", self.token_file, group=group,
+                    show_url=Mock(), server_factory=Mock(),
+                )
+            exchange.assert_not_called()
 
     def test_paste_code_rejects_empty_input_without_token_exchange(self):
         from scitokens_cli.config import CliError
