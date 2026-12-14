@@ -6,7 +6,9 @@ The default issuer is `https://scitokens.nersc.gov/scitokens-server`. Tokens are
 
 ## Install
 
-Python 3.13 or newer is required, including for the automatic native TLS chain setup. Install with [uv](https://docs.astral.sh/uv/):
+Python 3.13 or newer is required, including for the automatic native TLS chain setup. The package installs from this GitHub repository; it is not published to PyPI or conda-forge.
+
+### Install with uv
 
 ```sh
 uv tool install git+https://github.com/tylern4/nersc-scitokens.git
@@ -17,6 +19,46 @@ To update to the latest commit:
 
 ```sh
 uv tool install --force git+https://github.com/tylern4/nersc-scitokens.git
+```
+
+### Install with pip
+
+Use a virtual environment so the pinned dependencies stay isolated:
+
+```sh
+python3 -m venv ~/.venvs/nersc-scitokens
+source ~/.venvs/nersc-scitokens/bin/activate
+pip install git+https://github.com/tylern4/nersc-scitokens.git
+nersc-scitokens --help
+```
+
+Re-run the `pip install` command with `--upgrade` to move to the latest commit. The examples below assume the environment is active.
+
+### Install with conda
+
+Conda supplies the Python environment and pip installs the package from GitHub:
+
+```sh
+conda create -n nersc-scitokens python=3.13
+conda activate nersc-scitokens
+pip install git+https://github.com/tylern4/nersc-scitokens.git
+nersc-scitokens --help
+```
+
+Update with the same `pip install --upgrade` command while the environment is active.
+
+### Optional XRootD support
+
+The HTTPS tests work without extra dependencies. The native XRootD commands (`native`, `ls`, `stat`, `du`, `upload`, `download`, `rm`, `mkdir`) need the optional `xrootd` dependency on hosts the `xrootd` package supports:
+
+```sh
+uv tool install --force 'nersc-scitokens[xrootd] @ git+https://github.com/tylern4/nersc-scitokens.git'
+```
+
+For pip, run this instead of the plain install inside the activated virtualenv or conda environment:
+
+```sh
+pip install 'nersc-scitokens[xrootd] @ git+https://github.com/tylern4/nersc-scitokens.git'
 ```
 
 ## Issue and verify a token
@@ -44,7 +86,7 @@ nersc-scitokens token issue --xrootd --htcondor
 nersc-scitokens token verify --xrootd --htcondor
 ```
 
-Tokens have no `wlcg.groups` claim by default. If an administrator has authorized a group for your identity, request it explicitly with the default XRootD or combined profile:
+Tokens have no `wlcg.groups` claim by default. Group access requires administrator approval; see [Join a token group](#join-a-token-group) for the request process. Once an administrator has authorized a group for your identity, request it explicitly with the default XRootD or combined profile:
 
 ```sh
 nersc-scitokens token issue --group /dasml --token-file ~/.nersc/xrootd-dasml
@@ -78,6 +120,68 @@ The reusable `scitokens_cli.tokens.capability_satisfies(granted, required)` matc
 
 Use `--token-file PATH` or `TOKEN_FILE` to override the selected profile's token path for both issuance and verification. Use `--issuer URL` or `ISSUER` to select a different NERSC issuer, such as `https://scitokens-dev.nersc.gov/scitokens-server`.
 
+## Join a token group
+
+Groups such as `/dasml` carry a separate capability set and act as a different Unix account. An administrator must add your identity to the issuer's allowlist before you can request one. The process is: install the CLI, log in once, send the printed identity in a ticket to help.nersc.gov, and wait for the change to deploy.
+
+### Log in once
+
+Run the default token flow:
+
+```sh
+nersc-scitokens token issue
+```
+
+Log in with Globus and your NERSC identity. The command prints your token claims and saves a default token; the claims contain no secret and are safe to share. Copy the `sub` value, which is your Globus subject UUID and the identity the administrator must allowlist. Confirm that `nersc_username` is your NERSC login:
+
+```text
+sub             "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+nersc_username  "yourlogin"
+```
+
+On a headless machine, add `--paste-code` and follow the printed instructions.
+
+### Request the group in a ticket
+
+Open a ticket at [help.nersc.gov](https://help.nersc.gov) and include:
+
+- Your NERSC username.
+- The `sub` value from your token claims.
+- The group you need, such as `/dasml`, and the project or collaboration that justifies it.
+
+There is no self-service path. The issuer rejects a group request its allowlist does not contain, so an early `--group` attempt fails with `invalid_scope` until the administrator adds you and redeploys the issuer.
+
+### Wait for the change to take effect
+
+The allowlist applies when tokens are issued. When you are told the group is enabled, issue a fresh token; an already issued token never gains the group claim.
+
+### Issue and test the group token
+
+Use a separate token file so the group token does not overwrite your default token:
+
+```sh
+nersc-scitokens token issue --group /dasml --token-file ~/.nersc/xrootd-dasml
+nersc-scitokens token verify --group /dasml --token-file ~/.nersc/xrootd-dasml
+```
+
+The token carries `wlcg.groups: ["/dasml"]`, only that group's storage capabilities, and the group's configured Unix account as `nersc_username`. Pass `--token-file ~/.nersc/xrootd-dasml` to every command that should act as the group.
+
+Test read access by listing a directory the group can read:
+
+```sh
+nersc-scitokens xrootd ls /global/cfs/cdirs/das --token-file ~/.nersc/xrootd-dasml
+```
+
+Test write access with the transfer checks under [Test HTTPS storage access](#test-https-storage-access) or [Test native XRootD access](#test-native-xrootd-access). Both accept `--token-file`; choose a directory the group account can write:
+
+```sh
+nersc-scitokens xrootd http \
+  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER" \
+  --token-file ~/.nersc/xrootd-dasml
+```
+
+POSIX permissions on the mapped account still decide which directories the group token can use.
+
 ## Test HTTPS storage access
 
 Choose a directory where your NERSC account has write permission. This command creates a small file, reads it back, overwrites it, and deletes it:
@@ -99,11 +203,7 @@ The throughput test streams 10 GiB in each direction by default, without creatin
 
 ## Test native XRootD access
 
-Native access needs the optional `xrootd` dependency. Install it in an isolated tool environment with:
-
-```sh
-uv tool install --force 'nersc-scitokens[xrootd] @ git+https://github.com/tylern4/nersc-scitokens.git'
-```
+Native access needs the optional `xrootd` dependency from [Optional XRootD support](#optional-xrootd-support).
 
 ### Automatic CA setup for dtn14
 
