@@ -291,20 +291,20 @@ class TokenTests(unittest.TestCase):
 
     def test_group_verification_requires_exact_requested_membership(self):
         claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
-        claims["wlcg.groups"] = ["/dasml"]
-        result, _decode = self.verify_claims(claims, required_group="/dasml")
-        self.assertEqual(result.claims["wlcg.groups"], ["/dasml"])
-        for groups in ([], ["/other"], ["/dasml", "/other"]):
+        claims["wlcg.groups"] = ["/collab"]
+        result, _decode = self.verify_claims(claims, required_group="/collab")
+        self.assertEqual(result.claims["wlcg.groups"], ["/collab"])
+        for groups in ([], ["/other"], ["/collab", "/other"]):
             with self.subTest(groups=groups):
                 claims["wlcg.groups"] = groups
                 with self.assertRaisesRegex(CliError, "exactly the requested group"):
-                    self.verify_claims(claims, required_group="/dasml")
+                    self.verify_claims(claims, required_group="/collab")
 
     def test_default_issuance_rejects_any_group_claim(self):
         claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
         result, _decode = self.verify_claims(claims, require_no_group=True)
         self.assertNotIn("wlcg.groups", result.claims)
-        for groups in ([], ["/dasml"], ["/dasml", "/other"]):
+        for groups in ([], ["/collab"], ["/collab", "/other"]):
             with self.subTest(groups=groups):
                 claims["wlcg.groups"] = groups
                 with self.assertRaisesRegex(CliError, "does not allow a group claim"):
@@ -312,12 +312,12 @@ class TokenTests(unittest.TestCase):
 
     def test_standalone_verification_accepts_valid_group_claims(self):
         claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
-        claims["wlcg.groups"] = ["/dasml", "/other"]
+        claims["wlcg.groups"] = ["/collab", "/other"]
         result, _decode = self.verify_claims(claims)
-        self.assertEqual(result.claims["wlcg.groups"], ["/dasml", "/other"])
+        self.assertEqual(result.claims["wlcg.groups"], ["/collab", "/other"])
 
     def test_group_verification_rejects_malformed_claims(self):
-        for groups in ("/dasml", ["/bad group"], [1], [None]):
+        for groups in ("/collab", ["/bad group"], [1], [None]):
             with self.subTest(groups=groups):
                 claims = self.valid_claims("dtn.nersc.gov", "read:/synthetic")
                 claims["wlcg.groups"] = groups
@@ -508,15 +508,15 @@ class TokenTests(unittest.TestCase):
 
     def test_group_adds_standard_scope_and_requires_signed_group(self):
         shown, _exchange = self.issue_with_pasted_input(
-            lambda prompt: "JBSWY3DPEBLW64TMMQ", group="/dasml"
+            lambda prompt: "JBSWY3DPEBLW64TMMQ", group="/collab"
         )
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(shown["url"]).query)
-        self.assertEqual(query["scope"], ["openid wlcg wlcg.groups:/dasml"])
-        self.assertEqual(shown["verify_kwargs"]["required_group"], "/dasml")
+        self.assertEqual(query["scope"], ["openid wlcg wlcg.groups:/collab"])
+        self.assertEqual(shown["verify_kwargs"]["required_group"], "/collab")
         self.assertFalse(shown["verify_kwargs"]["require_no_group"])
 
     def test_invalid_group_is_rejected_before_authorization(self):
-        for group in ("dasml", "/bad group", "/dasml/other value", ""):
+        for group in ("collab", "/bad group", "/collab/other value", ""):
             with (
                 self.subTest(group=group),
                 patch("scitokens_cli.tokens.exchange_code") as exchange,

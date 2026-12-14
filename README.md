@@ -89,10 +89,10 @@ nersc-scitokens token verify --xrootd --htcondor
 Tokens have no `wlcg.groups` claim by default. Group access requires administrator approval; see [Join a token group](#join-a-token-group) for the request process. Once an administrator has authorized a group for your identity, request it explicitly with the default XRootD or combined profile:
 
 ```sh
-nersc-scitokens token issue --group /dasml --token-file ~/.nersc/xrootd-dasml
+nersc-scitokens token issue --group /collab --token-file ~/.nersc/xrootd-collab
 ```
 
-This adds the standard OAuth scope `wlcg.groups:/dasml`. The issuer checks its own allowlist and rejects an unauthorized group; the flag does not grant membership. The CLI verifies that the signed token contains exactly the requested group. Without `--group`, no group scope is requested and default issuance rejects a returned token if it contains any group claim. Standalone verification and claim output include `wlcg.groups` when it is present. `--group` is not valid for the HTCondor-only profile.
+This adds the standard OAuth scope `wlcg.groups:/collab`. The issuer checks its own allowlist and rejects an unauthorized group; the flag does not grant membership. The CLI verifies that the signed token contains exactly the requested group. Without `--group`, no group scope is requested and default issuance rejects a returned token if it contains any group claim. Standalone verification and claim output include `wlcg.groups` when it is present. `--group` is not valid for the HTCondor-only profile.
 
 By default, the command opens a browser, starts a loopback listener on `127.0.0.1:8765`, verifies the returned token, and prints selected claims rather than the token itself. `--no-browser` prints the login URL without opening a browser but still requires the loopback listener to receive the callback.
 
@@ -122,7 +122,7 @@ Use `--token-file PATH` or `TOKEN_FILE` to override the selected profile's token
 
 ## Join a token group
 
-Groups such as `/dasml` carry a separate capability set and act as a different Unix account. An administrator must add your identity to the issuer's allowlist before you can request one. The process is: install the CLI, log in once, send the printed identity in a ticket to help.nersc.gov, and wait for the change to deploy.
+Groups such as `/collab` carry a separate capability set and act as a different Unix account. An administrator must add your identity to the issuer's allowlist before you can request one. The process is: install the CLI, log in once, send the printed identity in a ticket to help.nersc.gov, and wait for the change to deploy.
 
 ### Log in once
 
@@ -147,7 +147,7 @@ Open a ticket at [help.nersc.gov](https://help.nersc.gov) and include:
 
 - Your NERSC username.
 - The `sub` value from your token claims.
-- The group you need, such as `/dasml`, and the project or collaboration that justifies it.
+- The group you need, such as `/collab`, and the project or collaboration that justifies it.
 
 There is no self-service path. The issuer rejects a group request its allowlist does not contain, so an early `--group` attempt fails with `invalid_scope` until the administrator adds you and redeploys the issuer.
 
@@ -160,24 +160,24 @@ The allowlist applies when tokens are issued. When you are told the group is ena
 Use a separate token file so the group token does not overwrite your default token:
 
 ```sh
-nersc-scitokens token issue --group /dasml --token-file ~/.nersc/xrootd-dasml
-nersc-scitokens token verify --group /dasml --token-file ~/.nersc/xrootd-dasml
+nersc-scitokens token issue --group /collab --token-file ~/.nersc/xrootd-collab
+nersc-scitokens token verify --group /collab --token-file ~/.nersc/xrootd-collab
 ```
 
-The token carries `wlcg.groups: ["/dasml"]`, only that group's storage capabilities, and the group's configured Unix account as `nersc_username`. Pass `--token-file ~/.nersc/xrootd-dasml` to every command that should act as the group.
+The token carries `wlcg.groups: ["/collab"]`, only that group's storage capabilities, and the group's configured Unix account as `nersc_username`. Pass `--token-file ~/.nersc/xrootd-collab` to every command that should act as the group.
 
 Test read access by listing a directory the group can read:
 
 ```sh
-nersc-scitokens xrootd ls /global/cfs/cdirs/das --token-file ~/.nersc/xrootd-dasml
+nersc-scitokens xrootd ls /global/cfs/cdirs/m0000 --token-file ~/.nersc/xrootd-collab
 ```
 
 Test write access with the transfer checks under [Test HTTPS storage access](#test-https-storage-access) or [Test native XRootD access](#test-native-xrootd-access). Both accept `--token-file`; choose a directory the group account can write:
 
 ```sh
 nersc-scitokens xrootd http \
-  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER" \
-  --token-file ~/.nersc/xrootd-dasml
+  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/m0000/$USER" \
+  --token-file ~/.nersc/xrootd-collab
 ```
 
 POSIX permissions on the mapped account still decide which directories the group token can use.
@@ -188,14 +188,14 @@ Choose a directory where your NERSC account has write permission. This command c
 
 ```sh
 nersc-scitokens xrootd http \
-  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER"
+  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/m0000/$USER"
 ```
 
 To measure a larger single-stream transfer:
 
 ```sh
 nersc-scitokens xrootd throughput \
-  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/$USER" \
+  "https://dtn14.nersc.gov:1094/global/cfs/cdirs/m0000/$USER" \
   --size-gib 10
 ```
 
@@ -214,7 +214,7 @@ Explicit `X509_CERT_FILE` or `X509_CERT_DIR` environment settings are left untou
 ### Run the transfer check
 
 ```sh
-nersc-scitokens xrootd native "/global/cfs/cdirs/das/$USER"
+nersc-scitokens xrootd native "/global/cfs/cdirs/m0000/$USER"
 ```
 
 Native mode uses `roots://dtn14.nersc.gov` by default. The command creates a random test file, reads and compares it, overwrites it, and deletes it.
@@ -226,7 +226,7 @@ Add `--keep` to retain the file for an ownership check. Confirm that its POSIX o
 These commands use the same library-level default server, `roots://dtn14.nersc.gov`, and the default token file at `~/.nersc/xrootd`. Supply absolute storage paths; `--server` overrides the native endpoint when needed.
 
 ```sh
-work="/global/cfs/cdirs/das/$USER/scitokens-demo"
+work="/global/cfs/cdirs/m0000/$USER/scitokens-demo"
 nersc-scitokens xrootd mkdir "$work" --parents
 nersc-scitokens xrootd upload local-file.bin "$work/remote-file.bin"
 nersc-scitokens xrootd ls "$work"

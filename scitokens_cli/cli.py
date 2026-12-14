@@ -203,7 +203,7 @@ def token():
 @click.option(
     "--group",
     metavar="GROUP",
-    help="Request one administrator-authorized group, for example /dasml.",
+    help="Request one administrator-authorized group, for example /collab.",
 )
 @click.option(
     "--no-browser", is_flag=True, help="Print the login URL without opening a browser."

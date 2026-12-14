@@ -153,16 +153,16 @@ class CliTests(unittest.TestCase):
         self.assertIsNone(self.invoke_issue().kwargs["group"])
 
     def test_issue_group_opts_into_one_authorized_group(self):
-        call = self.invoke_issue("--group", "/dasml")
+        call = self.invoke_issue("--group", "/collab")
         self.assertEqual(call.kwargs["requested_scopes"], "openid wlcg")
-        self.assertEqual(call.kwargs["group"], "/dasml")
-        combined = self.invoke_issue("--xrootd", "--htcondor", "--group", "/dasml")
+        self.assertEqual(call.kwargs["group"], "/collab")
+        combined = self.invoke_issue("--xrootd", "--htcondor", "--group", "/collab")
         self.assertEqual(combined.kwargs["requested_scopes"], "openid")
-        self.assertEqual(combined.kwargs["group"], "/dasml")
+        self.assertEqual(combined.kwargs["group"], "/collab")
 
     def test_issue_group_rejects_htcondor_only_profile(self):
         status = main([
-            "token", "issue", "--htcondor", "--group", "/dasml", "--no-browser",
+            "token", "issue", "--htcondor", "--group", "/collab", "--no-browser",
         ], console=self.console)
         self.assertEqual(status, 1)
         self.assertIn("--group requires", self.stream.getvalue())
@@ -294,7 +294,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("JWT signature and registered claims", output)
 
     def test_http_requires_explicit_destination_and_calls_python_transfer(self):
-        url = "https://dtn14.nersc.gov/global/cfs/cdirs/das/scitokens-test"
+        url = "https://dtn14.nersc.gov/global/cfs/cdirs/m0000/scitokens-test"
         result = TransferResult("http", url + "/random.txt", ("create", "read", "overwrite", "delete"))
         with patch("scitokens_cli.cli.test_http_transfer", return_value=result) as transfer:
             status = main([
@@ -315,7 +315,7 @@ class CliTests(unittest.TestCase):
         )
 
     def test_http_throughput_passes_size_and_reports_bandwidth(self):
-        url = "https://dtn14.nersc.gov:1094/global/cfs/cdirs/das/tylern"
+        url = "https://dtn14.nersc.gov:1094/global/cfs/cdirs/m0000/scitokens-test"
         result = ThroughputResult(
             location=url + "/random.bin",
             size_bytes=10 * 1024**3,
@@ -343,7 +343,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("remote file deleted", output)
 
     def test_http_throughput_offers_human_readable_decimal_rates(self):
-        url = "https://dtn14.nersc.gov/global/cfs/cdirs/das/scitokens-test"
+        url = "https://dtn14.nersc.gov/global/cfs/cdirs/m0000/scitokens-test"
         result = ThroughputResult(
             location=url + "/random.bin",
             size_bytes=10 * 1024**3,

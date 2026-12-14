@@ -45,7 +45,7 @@ GROUP_PATTERN = re.compile(
 def validate_group(value):
     """Validate one absolute WLCG group name before putting it in OAuth scope."""
     if not isinstance(value, str) or GROUP_PATTERN.fullmatch(value) is None:
-        raise CliError("The group must be an absolute name such as /dasml")
+        raise CliError("The group must be an absolute name such as /collab")
     return value
 
 
