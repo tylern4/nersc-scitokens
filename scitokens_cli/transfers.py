@@ -456,9 +456,16 @@ def native_list(
         _check_status(status, "stat")
         if not info.flags & client.flags.StatInfoFlags.IS_DIR:
             return NativeListing(remote_path, (_stat_result(remote_path, info),))
-        status, listing = filesystem.dirlist(
-            remote_path, client.flags.DirListFlags.STAT
-        )
+        try:
+            status, listing = filesystem.dirlist(
+                remote_path, client.flags.DirListFlags.STAT
+            )
+        except (UnicodeDecodeError, SystemError) as error:
+            # The bindings decode entry names while building the listing.
+            raise CliError(
+                f"Native XRootD cannot list {remote_path}: "
+                "an entry name cannot be decoded"
+            ) from error
         _check_status(status, "list")
         entries = tuple(sorted(
             (_stat_result(entry.name, entry.statinfo) for entry in listing),
@@ -783,26 +790,42 @@ def _checked_native_entry_name(name):
 
 
 class _DirectoryListError(CliError):
-    def __init__(self, directory, status):
+    def __init__(self, directory, status, undecodable_names=False):
         self.path = directory
+        self.undecodable_names = undecodable_names
         message = str(getattr(status, "message", "")).casefold()
         self.permission_denied = any(
             phrase in message for phrase in ("permission denied", "not authorized")
         )
         raw_code = getattr(status, "code", None)
         code = raw_code if isinstance(raw_code, int) else "unknown"
-        detail = "permission denied" if self.permission_denied else f"error ({code})"
+        if self.undecodable_names:
+            detail = "entry names the XRootD client cannot decode"
+        elif self.permission_denied:
+            detail = "permission denied"
+        else:
+            detail = f"error ({code})"
         super().__init__(
             f"Native XRootD directory list failed for {directory}: {detail}"
         )
+
+    @property
+    def skippable(self):
+        """Whether a whole-tree scan should record and continue past this."""
+        return self.permission_denied or self.undecodable_names
 
 
 def _list_directory_entries(client, server, directory):
     """List with one filesystem handle per worker."""
     filesystem = client.FileSystem(server)
-    status, listing = filesystem.dirlist(
-        directory, client.flags.DirListFlags.STAT
-    )
+    try:
+        status, listing = filesystem.dirlist(
+            directory, client.flags.DirListFlags.STAT
+        )
+    except (UnicodeDecodeError, SystemError) as error:
+        # The bindings decode entry names while building the listing, so one
+        # legacy non-UTF-8 name fails the entire directory response.
+        raise _DirectoryListError(directory, None, undecodable_names=True) from error
     if not getattr(status, "ok", False):
         raise _DirectoryListError(directory, status)
     entries = []
@@ -835,7 +858,7 @@ def _walk_directory(client, server, remote_path, *, jobs, on_unreadable=None):
                 try:
                     entries = future.result()
                 except _DirectoryListError as error:
-                    if on_unreadable is None or not error.permission_denied:
+                    if on_unreadable is None or not error.skippable:
                         raise
                     on_unreadable(directory)
                     continue

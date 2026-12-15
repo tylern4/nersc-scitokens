@@ -588,12 +588,12 @@ def disk_usage(console, path, server, token_file, json_output, progress_output, 
     if not json_output:
         for directory in result.unreadable_directories[:3]:
             console.print(Text(
-                f"Permission denied: {directory}", style="yellow"
+                f"Unreadable directory: {directory}", style="yellow"
             ))
         remaining = len(result.unreadable_directories) - 3
         if remaining > 0:
             console.print(Text(
-                f"Permission denied for {remaining} more directories.",
+                f"Unreadable for {remaining} more directories.",
                 style="yellow",
             ))
 

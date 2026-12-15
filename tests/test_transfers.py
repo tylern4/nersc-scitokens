@@ -584,6 +584,51 @@ class TransferTests(unittest.TestCase):
         self.assertIn(locked, str(caught.exception))
         self.assertNotIn("synthetic-canary", str(caught.exception))
 
+    def test_native_du_skips_directories_with_undecodable_names(self):
+        client = FakeXRootDTreeClient()
+        directory = SimpleNamespace(**vars(client.info))
+        legacy = "/tree/legacy"
+        client.listings["/tree"].append(
+            SimpleNamespace(name="legacy", statinfo=directory)
+        )
+        original_dirlist = client.dirlist
+
+        def dirlist(path, flags=0):
+            if path == legacy:
+                raise UnicodeDecodeError(
+                    "utf-8", b"\xf6name", 0, 1, "invalid start byte"
+                )
+            return original_dirlist(path, flags)
+
+        client.dirlist = client.filesystem.dirlist = dirlist
+        result = native_du("/tree", self.token_file, jobs=2, client_module=client)
+        self.assertEqual(result.size_bytes, 24)
+        self.assertEqual(result.file_count, 2)
+        self.assertEqual(result.directory_count, 4)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.unreadable_directories, (legacy,))
+
+        with self.assertRaisesRegex(CliError, "cannot decode") as caught:
+            native_download(
+                "/tree", Path(self.temporary.name) / "partial", self.token_file,
+                recursive=True, client_module=client,
+            )
+        self.assertIn(legacy, str(caught.exception))
+
+    def test_native_list_reports_undecodable_names_as_cli_error(self):
+        client = FakeXRootDTreeClient()
+        original_dirlist = client.dirlist
+
+        def dirlist(path, flags=0):
+            raise UnicodeDecodeError(
+                "utf-8", b"\xf6name", 0, 1, "invalid start byte"
+            )
+
+        client.dirlist = client.filesystem.dirlist = dirlist
+        with self.assertRaisesRegex(CliError, "cannot be decoded") as caught:
+            native_list("/tree", self.token_file, client_module=client)
+        self.assertNotIn("\xf6", str(caught.exception))
+
     def test_native_upload_streams_and_defaults_to_exclusive_create(self):
         client = FakeXRootDClient()
         source = Path(self.temporary.name) / "source.bin"
